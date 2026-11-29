@@ -1,0 +1,11 @@
+# Organ Lights
+
+Turn MIDI organ music into flowing colour, right in the browser. Six visuals: organ pipes with mixing coloured "sound", fluid ink, aurora, river, nebula and lava lamp.
+
+Each note name has a rainbow colour (the same in every octave); low octaves are darker, high octaves lighter.
+
+- **Connect a MIDI organ** (Chrome / Edge / Opera, Web MIDI)
+- **Play the sample piece** (`example_organ.mid`)
+- **Upload / drop any .mid file**
+
+Everything runs locally in the browser. No build step: `index.html` is the whole app.

@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Organ Lights – MIDI to flowing colour</title>
+<meta name="description" content="Live and file-based MIDI visualiser: organ pipes, fluid ink, aurora, river, nebula and lava lamp in rainbow note colours.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#dfe6ff}
+  canvas{position:fixed;left:0;top:0;width:100vw;height:100vh;display:block}
+  #ov{pointer-events:none}
+  #ui{position:fixed;left:0;right:0;top:0;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+      background:linear-gradient(#000c,#0000);transition:opacity .6s;font-size:13px;z-index:5}
+  body.idle #ui{opacity:0} body.idle{cursor:none}
+  button,select,label.chk{background:#ffffff14;color:#dfe6ff;border:1px solid #ffffff30;border-radius:7px;padding:5px 10px;font:inherit;cursor:pointer}
+  button.on{background:#ffffff40;border-color:#fff8}
+  button:hover,select:hover{background:#ffffff2a}
+  select option{background:#111}
+  #status{opacity:.8;margin-left:auto;max-width:42ch;text-align:right}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+         background:#000d;z-index:10;text-align:center}
+  #start h1{font-weight:300;letter-spacing:.08em;margin:0;font-size:34px}
+  #start p{max-width:56ch;opacity:.8;line-height:1.5;margin:0}
+  #start .go{padding:12px 26px;border:1px solid #fff9;border-radius:30px;font-size:17px;background:#ffffff14;color:#fff;cursor:pointer}
+  #start .go:hover{background:#ffffff33}
+  #err{position:fixed;left:14px;bottom:14px;color:#ff8a8a;font:12px monospace;white-space:pre-wrap;z-index:20;max-width:80vw;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas><canvas id="ov"></canvas>
+
+<div id="ui">
+  <button data-mode="pipes" class="on" title="1">1 Organ pipes</button>
+  <button data-mode="ring" title="2">2 Fluid ink</button>
+  <button data-mode="aurora" title="3">3 Aurora</button>
+  <button data-mode="river" title="4">4 River</button>
+  <button data-mode="nebula" title="5">5 Nebula</button>
+  <button data-mode="lava" title="6">6 Lava lamp</button>
+  <select id="inp" title="MIDI input"><option value="all">All MIDI inputs</option></select>
+  <label class="chk"><input type="checkbox" id="snd"> browser organ sound</label>
+  <button id="midiBtn" title="Use a MIDI keyboard / organ">Connect organ</button>
+  <button id="sampleBtn" title="Play the built-in example organ piece">Sample piece</button>
+  <button id="uploadBtn" title="Open a .mid file (or drop one on the page)">Upload MIDI</button>
+  <input type="file" id="file" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
+  <span id="transport" hidden><button id="pp">⏸</button> <input type="range" id="seek" min="0" max="1000" value="0" style="width:16vw;vertical-align:middle"> <span id="tm"></span> <label class="chk"><input type="checkbox" id="loop" checked> loop</label></span>
+  <select id="q" title="Render quality"><option value="1">Quality: full</option><option value="0.75">Quality: 75%</option><option value="0.5">Quality: 50%</option></select>
+  <button id="fs">Fullscreen</button>
+  <span id="status"></span>
+</div>
+
+<div id="start">
+  <h1>ORGAN LIGHTS</h1>
+  <p>Turn organ music into flowing colour. Every note name has its own rainbow colour – the same colour in every octave, darker for low notes and lighter for high ones.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:12px;justify-content:center">
+    <button class="go" id="goMidi">🎹 Connect my MIDI organ</button>
+    <button class="go" id="goSample">▶ Play the sample piece</button>
+    <button class="go" id="goUpload">📂 Upload a MIDI file</button>
+  </div>
+  <p style="font-size:13px">Live MIDI needs Chrome, Edge or Opera (Firefox needs an add-on, Safari has no Web MIDI). Nothing is uploaded anywhere – it all runs in your browser.<br>
+  Keys 1–6 switch visuals · H hides the menu · F fullscreen · Space = all notes off · computer keys A W S E D F T G Y H U J K play notes (Z / X shift octave). You can also drop a .mid file onto the page.</p>
+</div>
+<div id="err"></div>
+
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const errBox = $('err');
+const fail = m => { errBox.textContent += m + '\n'; console.error(m); };
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+
+/* ===================================================================== colours */
+const HUE = [0, 14, 28, 41, 55, 120, 165, 210, 230, 250, 268, 285];   // C … B, rainbow in degrees
+function hsv(h, s, v) {
+  const i = Math.floor(h * 6) % 6, f = h * 6 - Math.floor(h * 6), p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+  return [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i];
+}
+function noteRGB(p) {                     // dark in low octaves, light in high octaves
+  const t = clamp((p - 24) / 72, 0, 1), base = hsv(HUE[p % 12] / 360, 1, 1);
+  const dark = 0.22 + 0.78 * Math.pow(clamp(2 * t, 0, 1), 0.9), white = clamp(2 * t - 1, 0, 1) * 0.62;
+  return base.map(c => c * dark * (1 - white) + white);
+}
+const COLS = Array.from({ length: 128 }, (_, p) => noteRGB(p));
+
+/* ===================================================================== note engine */
+const held = new Float32Array(128), sus = new Uint8Array(128), amp = new Float32Array(128), pulse = new Float32Array(128);
+let pedal = false, lastNoteTime = 0;
+function noteOn(p, vel) {
+  if (p < 0 || p > 127) return;
+  const v = 0.55 + 0.45 * clamp(vel / 127, 0, 1);       // organs often send fixed velocity, so keep it lively
+  held[p] = v; sus[p] = 0; pulse[p] = Math.max(pulse[p], v);
+  lastNoteTime = performance.now(); voiceOn(p, v);
+}
+function noteOff(p) {
+  if (pedal) sus[p] = 1; else { held[p] = 0; voiceOff(p); }
+}
+function pedalSet(on) {
+  pedal = on;
+  if (!on) for (let p = 0; p < 128; p++) if (sus[p]) { sus[p] = 0; held[p] = 0; voiceOff(p); }
+}
+function allOff() { for (let p = 0; p < 128; p++) { held[p] = 0; sus[p] = 0; voiceOff(p); } pedal = false; }
+function updateNotes(dt) {
+  const ua = 1 - Math.exp(-dt / 0.06), ud = 1 - Math.exp(-dt / 0.42), pd = Math.exp(-dt / 0.3);
+  for (let p = 0; p < 128; p++) {
+    amp[p] += (held[p] - amp[p]) * (held[p] > amp[p] ? ua : ud);
+    if (amp[p] < 1e-4) amp[p] = 0;
+    pulse[p] *= pd;
+  }
+}
+
+/* ===================================================================== MIDI */
+let midi = null, selInput = 'all';
+const inpSel = $('inp');
+function handleMidi(d) {
+  const st = d[0] & 0xF0;
+  if (st === 0x90 && d[2] > 0) { liveInput(); noteOn(d[1], d[2]); }
+  else if (st === 0x80 || st === 0x90) noteOff(d[1]);
+  else if (st === 0xB0) {
+    if (d[1] === 64) pedalSet(d[2] >= 64);
+    else if (d[1] === 123 || d[1] === 120) allOff();
+  }
+}
+function refreshInputs() {
+  const ins = [...midi.inputs.values()];
+  const keep = inpSel.value;
+  inpSel.innerHTML = '<option value="all">All MIDI inputs</option>' + ins.map(i => `<option value="${i.id}">${i.name}</option>`).join('');
+  inpSel.value = [...inpSel.options].some(o => o.value === keep) ? keep : 'all';
+  selInput = inpSel.value;
+  ins.forEach(i => { i.onmidimessage = e => { if (selInput === 'all' || selInput === i.id) handleMidi(e.data); }; });
+  setStatus(ins.length ? `MIDI: ${ins.map(i => i.name).join(', ')}` : 'No MIDI device found – plug in the organ (or press Demo)');
+  return ins.length;
+}
+inpSel.onchange = () => { selInput = inpSel.value; };
+async function initMidi() {
+  if (midi) return refreshInputs();
+  if (!navigator.requestMIDIAccess) { setStatus('This browser has no Web MIDI – use Chrome, Edge or Opera'); return 0; }
+  try { midi = await navigator.requestMIDIAccess({ sysex: false }); }
+  catch (e) {
+    setStatus('MIDI access blocked. If you opened this as a file, serve it: run  python3 -m http.server  in its folder and open http://localhost:8000/organ_lights.html');
+    return 0;
+  }
+  midi.onstatechange = () => refreshInputs();
+  return refreshInputs();
+}
+
+/* ===================================================================== optional browser organ sound */
+let actx = null, master = null, wave = null; const voices = new Map();
+const sndBox = $('snd');
+function audioInit() {
+  if (actx) return;
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  master = actx.createGain(); master.gain.value = 0.3;
+  const conv = actx.createConvolver(), n = actx.sampleRate * 2, ir = actx.createBuffer(2, n, actx.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (0.5 * actx.sampleRate)); }
+  conv.buffer = ir; const wet = actx.createGain(); wet.gain.value = 0.35;
+  master.connect(actx.destination); master.connect(conv); conv.connect(wet); wet.connect(actx.destination);
+  const re = new Float32Array(8), im = new Float32Array(8); [0, 1, 0.6, 0.35, 0.25, 0.12, 0.08, 0.05].forEach((a, i) => im[i] = a);
+  wave = actx.createPeriodicWave(re, im);
+}
+function voiceOn(p, v) {
+  if (!actx || !sndBox.checked || voices.has(p)) return;
+  const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+  o.setPeriodicWave(wave); o.frequency.value = 440 * Math.pow(2, (p - 69) / 12);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.13 * (0.4 + 0.6 * v), t + 0.03);
+  o.connect(g); g.connect(master); o.start(); voices.set(p, { o, g });
+}
+function voiceOff(p) {
+  const x = voices.get(p); if (!x) return; const t = actx.currentTime;
+  x.g.gain.cancelScheduledValues(t); x.g.gain.setValueAtTime(x.g.gain.value, t); x.g.gain.setTargetAtTime(0, t, 0.07);
+  x.o.stop(t + 0.5); voices.delete(p);
+}
+sndBox.onchange = () => { if (sndBox.checked) audioInit(); else for (const p of [...voices.keys()]) voiceOff(p); };
+
+/* ===================================================================== MIDI file reader + player */
+const SAMPLE_B64 = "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klI6bIJSAAySVjpsglYADJJZOmyCWQAMkkE6bIJBAAySRTpsgkUADJJIOmyCSAAMkk06bIJNAAySUTpsglEADJJUOmyCVAAMklE6bIJRAAySTTpsgk0ADJJIOmyCSAAMkkU6bIJFAAySQTpsgkEADJJFOmyCRQAMkkg6bIJIAAySTTpsgk0ADJJROmyCUQAMklQ6bIJUAAySQzpsgkMADJJGOmyCRgAMkko6bIJKAAySTzpsgk8ADJJSOmyCUgAMklY6bIJWAAySUjpsglIADJJPOmyCTwAMkkU6bIJFAAySSTpsgkkADJJMOmyCTAAMkk86bIJPAAySUTpsglEADJJVOmyCVQAMklg6bIJYAAySWzpsglsADJI+OmyCPgAMkkE6bIJBAAySRTpsgkUADJJKOmyCSgAMkk06bIJNAAySUTpsglEADJJNOmyCTQAMkko6bIJKAAySRTpsgkUADJJBOmyCQQAMkj46bII+AAySQTpsgkEADJJFOmyCRQAMkko6bIJKAAySTTpsgk0ADJJROmyCUQAMkmJGPJJhRgeCYgA1kl9GB4JhADWSXUYHgl8ANZJbRgeCXQA1klpGB4JbADWSWEYHgloANZJWRgeCWAA1klVGB4JWADWSU0YHglUANZJRRgeCUwA1kk9GB4JRADWSTkYHgk8ANZJMRgeCTgA1kkpGB4JMADWSSUYHgkoAPIJJAAD/LwA=";
+function parseMidi(buf) {
+  const d = new Uint8Array(buf), dv = new DataView(buf);
+  const str = (i, n) => String.fromCharCode(...d.slice(i, i + n));
+  if (d.length < 14 || str(0, 4) !== 'MThd') throw new Error('That does not look like a MIDI file');
+  const div = dv.getUint16(12); if (div & 0x8000) throw new Error('SMPTE time division is not supported');
+  let pos = 8 + dv.getUint32(4); const tempos = [[0, 500000]], evs = [];
+  const vlq = i => { let v = 0, b; do { b = d[i++]; v = (v << 7) | (b & 127); } while (b & 128); return [v, i]; };
+  while (pos + 8 <= d.length) {
+    const id = str(pos, 4), ln = dv.getUint32(pos + 4); let i = pos + 8; const end = Math.min(i + ln, d.length); pos = i + ln;
+    if (id !== 'MTrk') continue;
+    let tick = 0, status = 0;
+    while (i < end) {
+      let delta; [delta, i] = vlq(i); tick += delta;
+      const b = d[i];
+      if (b === 0xFF) {
+        const typ = d[i + 1]; let l, j; [l, j] = vlq(i + 2);
+        if (typ === 0x51 && l === 3) tempos.push([tick, (d[j] << 16) | (d[j + 1] << 8) | d[j + 2]]);
+        i = j + l; if (typ === 0x2F) break;
+      } else if (b === 0xF0 || b === 0xF7) { let l, j; [l, j] = vlq(i + 1); i = j + l; }
+      else {
+        if (b & 0x80) { status = b; i++; }
+        const kind = status & 0xF0, ch = status & 15;
+        if (kind === 0xC0 || kind === 0xD0) i++;
+        else {
+          const d1 = d[i], d2 = d[i + 1]; i += 2;
+          if (kind === 0x90 && d2 > 0) evs.push([tick, ch, d1, d2]);
+          else if (kind === 0x80 || kind === 0x90) evs.push([tick, ch, d1, 0]);
+        }
+      }
+    }
+  }
+  tempos.sort((a, b) => a[0] - b[0]);
+  const tt = [], tp = [];
+  for (const [t, m] of tempos) { if (tt.length && tt[tt.length - 1] === t) tp[tp.length - 1] = m; else { tt.push(t); tp.push(m); } }
+  const seg = [0]; for (let k = 1; k < tt.length; k++) seg.push(seg[k - 1] + (tt[k] - tt[k - 1]) * tp[k - 1] / 1e6 / div);
+  const sec = t => { let k = tt.length - 1; while (k > 0 && tt[k] > t) k--; return seg[k] + (t - tt[k]) * tp[k] / 1e6 / div; };
+  evs.sort((a, b) => a[0] - b[0] || (a[3] > 0) - (b[3] > 0));
+  const open = new Map(), notes = [];
+  for (const [tick, ch, p, v] of evs) {
+    if (ch === 9) continue;                                   // skip drums
+    const key = ch * 128 + p;
+    if (v > 0) { if (!open.has(key)) open.set(key, []); open.get(key).push([tick, v]); }
+    else if (open.get(key) && open.get(key).length) { const [t0, v0] = open.get(key).shift(); notes.push([sec(t0), sec(tick), p, v0]); }
+  }
+  let last = 0; notes.forEach(n => last = Math.max(last, n[1]));
+  for (const [key, lst] of open) for (const [t0, v0] of lst) notes.push([sec(t0), Math.max(last, sec(t0) + 0.5), key % 128, v0]);
+  if (!notes.length) throw new Error('No notes found in that file');
+  const ev = []; notes.forEach(([s0, e0, p, v]) => ev.push([s0, 1, p, v], [e0, 0, p, 0]));
+  ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  return { notes, ev, length: Math.max(...notes.map(n => n[1])) + 0.5 };
+}
+const b64ToBuf = b => Uint8Array.from(atob(b), c => c.charCodeAt(0)).buffer;
+const fmt = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+let song = null, playing = false, pos = 0, idx = 0, lastTick = performance.now(), autoSound = false;
+const ppBtn = $('pp'), seekEl = $('seek'), loopEl = $('loop');
+function loadSong(buf, name) {
+  let s; try { s = parseMidi(buf); } catch (e) { setStatus('Could not read that file: ' + e.message); return; }
+  allOff(); song = s; $('transport').hidden = false;
+  if (!sndBox.checked) { sndBox.checked = true; audioInit(); autoSound = true; }
+  if (actx && actx.state === 'suspended') actx.resume();
+  setStatus(`${name}: ${s.notes.length} notes, ${fmt(s.length)}`);
+  seekTo(0); setPlaying(true);
+}
+function setPlaying(on) { playing = on; ppBtn.textContent = on ? '⏸' : '▶'; if (!on) allOff(); else if (song) seekTo(pos); }
+function seekTo(t) {
+  if (!song) return; pos = clamp(t, 0, song.length); allOff();
+  idx = 0; while (idx < song.ev.length && song.ev[idx][0] <= pos) idx++;
+  if (playing) for (const n of song.notes) if (n[0] <= pos && n[1] > pos) noteOn(n[2], n[3]);
+}
+function liveInput() {                                       // a real organ note arrived: hand over from the file
+  if (playing) { setPlaying(false); if (autoSound) { sndBox.checked = false; sndBox.onchange(); autoSound = false; } }
+}
+function playerTick(now) {
+  const dt = Math.min((now - lastTick) / 1000, 0.1); lastTick = now;
+  if (!song || !playing) return;
+  pos += dt;
+  while (idx < song.ev.length && song.ev[idx][0] <= pos) { const [, on, p, v] = song.ev[idx++]; if (on) noteOn(p, v * 1); else noteOff(p); }
+  if (pos >= song.length) { if (loopEl.checked) { allOff(); pos = 0; idx = 0; } else setPlaying(false); }
+  if (document.activeElement !== seekEl) seekEl.value = Math.round(pos / song.length * 1000);
+  $('tm').textContent = `${fmt(pos)} / ${fmt(song.length)}`;
+}
+ppBtn.onclick = () => { if (song) { if (!playing && pos >= song.length - 0.1) pos = 0; setPlaying(!playing); } };
+seekEl.oninput = () => { if (song) { seekTo(seekEl.value / 1000 * song.length); } };
+const fileEl = $('file');
+async function openFile(f) { if (f) loadSong(await f.arrayBuffer(), f.name); }
+fileEl.onchange = () => { openFile(fileEl.files[0]); fileEl.value = ''; $('start').style.display = 'none'; };
+$('uploadBtn').onclick = () => fileEl.click();
+const playSample = () => { $('start').style.display = 'none'; loadSong(b64ToBuf(SAMPLE_B64), 'Sample organ piece'); };
+$('sampleBtn').onclick = playSample;
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); $('start').style.display = 'none'; openFile(e.dataTransfer.files[0]); });
+
+/* ===================================================================== computer-keyboard fallback */
+const KEYMAP = 'awsedftgyhujkolp;'; let kbOct = 0; const kbDown = new Set();
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  const k = e.key.toLowerCase(), i = KEYMAP.indexOf(k);
+  if (i >= 0 && !kbDown.has(k)) { kbDown.add(k); liveInput(); noteOn(60 + 12 * kbOct + i, 100); return; }
+  if (k === 'z') kbOct = Math.max(-3, kbOct - 1); else if (k === 'x') kbOct = Math.min(3, kbOct + 1);
+  else if (k >= '1' && k <= '6') setMode(MODES[+k - 1]);
+  else if (k === 'h') document.body.classList.toggle('idle');
+  else if (k === 'f') toggleFS();
+  else if (k === ' ') { e.preventDefault(); allOff(); }
+});
+addEventListener('keyup', e => {
+  const k = e.key.toLowerCase(), i = KEYMAP.indexOf(k);
+  if (i >= 0 && kbDown.has(k)) { kbDown.delete(k); noteOff(60 + 12 * kbOct + i); }
+});
+
+/* ===================================================================== WebGL plumbing */
+const canvas = $('gl'), ov = $('ov'), octx = ov.getContext('2d');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
+if (!gl) fail('WebGL2 is not available in this browser.');
+if (gl && !gl.getExtension('EXT_color_buffer_float')) fail('EXT_color_buffer_float is not available on this GPU/browser.');
+if (gl) gl.getExtension('OES_texture_float_linear');
+
+const VS = `#version 300 es
+in vec2 aPos; out vec2 vUv, vL, vR, vT, vB; uniform vec2 texel;
+void main(){ vUv=aPos*0.5+0.5; vL=vUv-vec2(texel.x,0.); vR=vUv+vec2(texel.x,0.); vT=vUv+vec2(0.,texel.y); vB=vUv-vec2(0.,texel.y); gl_Position=vec4(aPos,0.,1.); }`;
+const HDR = `#version 300 es
+precision highp float; precision highp sampler2D;
+in vec2 vUv, vL, vR, vT, vB; out vec4 o;
+uniform sampler2D uNotes, uCols; uniform float uTime, aspect;
+const float PI=3.14159265, TAU=6.2831853;
+float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+vec3 dither(vec3 c){ return c+(hash(vUv*913.7+fract(uTime))-0.5)/255.; }
+vec2 noteAP(int p){ return texelFetch(uNotes,ivec2(p,0),0).rg; }
+vec3 noteCol(int p){ return texelFetch(uCols,ivec2(p,0),0).rgb; }
+float pitchPos(int p){ return clamp((float(p)-24.)/72.,0.,1.); }
+float pipeTop(float pp){ return 0.16+0.30*pow(1.-pp,1.3); }
+`;
+function compile(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { fail(gl.getShaderInfoLog(s) + '\n' + src.split('\n').map((l, i) => (i + 1) + ': ' + l).join('\n').slice(0, 3000)); }
+  return s;
+}
+function program(fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, VS)); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, HDR + fs));
+  gl.bindAttribLocation(p, 0, 'aPos'); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) fail(gl.getProgramInfoLog(p));
+  return { p, c: {} };
+}
+function setU(P, n, v) {
+  const l = P.c[n] !== undefined ? P.c[n] : (P.c[n] = gl.getUniformLocation(P.p, n));
+  if (l === null) return;
+  if (typeof v === 'object' && !Array.isArray(v)) gl.uniform1i(l, v.i);
+  else if (Array.isArray(v)) v.length === 2 ? gl.uniform2f(l, v[0], v[1]) : gl.uniform3f(l, v[0], v[1], v[2]);
+  else gl.uniform1f(l, v);
+}
+const I = i => ({ i });
+let quad = null;
+if (gl) {
+  quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+}
+function createFBO(w, h, filter) {
+  const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  return { tex, fbo, w, h, tx: 1 / w, ty: 1 / h };
+}
+function createDouble(w, h, filter) {
+  let a = createFBO(w, h, filter), b = createFBO(w, h, filter);
+  return { w, h, tx: 1 / w, ty: 1 / h, get read() { return a; }, get write() { return b; }, swap() { const t = a; a = b; b = t; } };
+}
+function bindTex(unit, tex) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex); return I(unit); }
+function draw(P, target, uni, texel) {
+  gl.useProgram(P.p);
+  if (target) { gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo); gl.viewport(0, 0, target.w, target.h); setU(P, 'texel', texel || [target.tx, target.ty]); }
+  else { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); setU(P, 'texel', texel || [1 / canvas.width, 1 / canvas.height]); }
+  for (const k in uni) setU(P, k, uni[k]);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+/* note + colour textures (128 x 1) */
+const noteData = new Float32Array(128 * 4), colData = new Float32Array(128 * 4);
+let noteTex = null, colTex = null;
+if (gl) {
+  for (let p = 0; p < 128; p++) { colData[p * 4] = COLS[p][0]; colData[p * 4 + 1] = COLS[p][1]; colData[p * 4 + 2] = COLS[p][2]; colData[p * 4 + 3] = 1; }
+  const mk = data => {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 128, 1, 0, gl.RGBA, gl.FLOAT, data); return t;
+  };
+  noteTex = mk(noteData); colTex = mk(colData);
+}
+function uploadNotes() {
+  for (let p = 0; p < 128; p++) { noteData[p * 4] = amp[p]; noteData[p * 4 + 1] = pulse[p]; }
+  gl.bindTexture(gl.TEXTURE_2D, noteTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 128, 1, gl.RGBA, gl.FLOAT, noteData);
+}
+
+/* ===================================================================== shaders */
+const noteUnits = () => ({ uNotes: bindTex(6, noteTex), uCols: bindTex(7, colTex) });
+let P = {};
+function buildPrograms() {
+  /* ---- fluid solver ---- */
+  P.emit = program(`
+    uniform sampler2D uTarget; uniform int uKind, uMode; uniform float uDt, uForce, uDye;
+    void main(){
+      vec4 base=texture(uTarget,vUv); vec3 acc=vec3(0.);
+      for(int p=0;p<128;p++){
+        vec2 ap=noteAP(p); float a=ap.x+1.2*ap.y; if(a<0.02) continue;
+        float pp=pitchPos(p); int pc=p-12*(p/12);
+        vec2 pos, dir; float rad;
+        if(uMode==0){ pos=vec2(0.03+0.94*pp, pipeTop(pp)+0.012);
+          dir=normalize(vec2(0.35*sin(uTime*2.3+float(p)*1.7),1.)); rad=1.2e-4; }
+        else { float ang=float(pc)/12.*TAU-PI/2.; float r=0.42-0.34*pp;
+          pos=vec2(0.5+r*cos(ang)/aspect, 0.5+r*sin(ang));
+          vec2 inw=vec2(-cos(ang),-sin(ang)); vec2 perp=vec2(inw.y*-1.,inw.x);
+          dir=normalize(0.5*inw+perp); rad=2.6e-4; }
+        vec2 d=vUv-pos; d.x*=aspect; float g=exp(-dot(d,d)/rad);
+        if(uKind==0) acc.xy+=dir*a*g; else acc+=noteCol(p)*a*g;
+      }
+      if(uKind==0) o=vec4(base.xy+acc.xy*uForce*uDt,0.,1.); else o=vec4(base.rgb+acc*uDye*uDt,1.);
+    }`);
+  P.curl = program(`uniform sampler2D uVel; void main(){
+      float L=texture(uVel,vL).y,R=texture(uVel,vR).y,T=texture(uVel,vT).x,B=texture(uVel,vB).x; o=vec4(0.5*(R-L-T+B),0.,0.,1.); }`);
+  P.vort = program(`uniform sampler2D uVel, uCurl; uniform float uStr, uDt; void main(){
+      float L=texture(uCurl,vL).x,R=texture(uCurl,vR).x,T=texture(uCurl,vT).x,B=texture(uCurl,vB).x,C=texture(uCurl,vUv).x;
+      vec2 f=0.5*vec2(abs(T)-abs(B),abs(R)-abs(L)); f/=length(f)+0.0001; f*=uStr*C; f.y*=-1.;
+      vec2 v=texture(uVel,vUv).xy+f*uDt; o=vec4(clamp(v,-1000.,1000.),0.,1.); }`);
+  P.div = program(`uniform sampler2D uVel; void main(){
+      float L=texture(uVel,vL).x,R=texture(uVel,vR).x,T=texture(uVel,vT).y,B=texture(uVel,vB).y; vec2 C=texture(uVel,vUv).xy;
+      if(vL.x<0.) L=-C.x; if(vR.x>1.) R=-C.x; if(vT.y>1.) T=-C.y; if(vB.y<0.) B=-C.y;
+      o=vec4(0.5*(R-L+T-B),0.,0.,1.); }`);
+  P.press = program(`uniform sampler2D uP, uDiv; void main(){
+      float L=texture(uP,vL).x,R=texture(uP,vR).x,T=texture(uP,vT).x,B=texture(uP,vB).x;
+      o=vec4((L+R+B+T-texture(uDiv,vUv).x)*0.25,0.,0.,1.); }`);
+  P.grad = program(`uniform sampler2D uP, uVel; void main(){
+      float L=texture(uP,vL).x,R=texture(uP,vR).x,T=texture(uP,vT).x,B=texture(uP,vB).x;
+      vec2 v=texture(uVel,vUv).xy-vec2(R-L,T-B); o=vec4(v,0.,1.); }`);
+  P.adv = program(`uniform sampler2D uVel, uSrc; uniform vec2 uVTexel; uniform float uDt, uDiss; void main(){
+      vec2 c=vUv-uDt*texture(uVel,vUv).xy*uVTexel; o=texture(uSrc,c)/(1.+uDiss*uDt); }`);
+  P.clear = program(`uniform sampler2D uT; uniform float uV; void main(){ o=uV*texture(uT,vUv); }`);
+  P.fdisp = program(`uniform sampler2D uDye; uniform int uMode; void main(){
+      vec3 c=1.-exp(-texture(uDye,vUv).rgb*1.5);
+      vec3 bg=mix(vec3(0.012,0.012,0.03),vec3(0.02,0.026,0.055),vUv.y);
+      if(uMode==0) bg+=vec3(0.03,0.02,0.01)*smoothstep(0.12,0.0,vUv.y);
+      o=vec4(dither(bg+c),1.); }`);
+
+  /* ---- river (feedback buffer) ---- */
+  P.rstep = program(`uniform sampler2D uPrev; uniform float uDt; uniform vec2 texel;
+    void main(){
+      float age=1.-vUv.x;
+      vec2 off=vec2(uDt*(0.10+0.019*age*sin(TAU*vUv.y*3.+0.7*uTime)), uDt*0.073*age*sin(TAU*vUv.x*2.5-0.6*uTime+1.7*sin(TAU*vUv.y*1.5)));
+      vec3 c=texture(uPrev,vUv+off).rgb;
+      vec3 sm=0.5*(texture(uPrev,vUv+off+vec2(0.,texel.y)).rgb+texture(uPrev,vUv+off-vec2(0.,texel.y)).rgb);
+      c=mix(c,sm,clamp(uDt*24.*0.25,0.,0.5))*exp(-uDt*0.2);
+      if(vUv.x>1.-4.*texel.x){
+        vec3 s=vec3(0.); float y=vUv.y;
+        for(int p=0;p<128;p++){ vec2 ap=noteAP(p); float a=ap.x+0.5*ap.y; if(a<0.01) continue;
+          float py=0.05+0.9*pitchPos(p); float d=y-py; s+=a*exp(-d*d/(2.*0.0095*0.0095))*noteCol(p); }
+        c=s*1.1;
+      }
+      o=vec4(c,1.); }`);
+  P.rdisp = program(`uniform sampler2D uR; uniform vec2 uPx; void main(){
+      vec3 c=texture(uR,vUv).rgb, b=vec3(0.);
+      for(int i=0;i<8;i++){ float a=float(i)*0.785398; vec2 d=vec2(cos(a),sin(a));
+        b+=texture(uR,vUv+d*uPx*5.).rgb*0.07+texture(uR,vUv+d*uPx*14.).rgb*0.05; }
+      vec3 img=c+0.7*b+0.006; o=vec4(dither(1.-exp(-img*1.6)),1.); }`);
+
+  /* ---- analytic scenes ---- */
+  P.aurora = program(`void main(){
+      float x=vUv.x, y=1.-vUv.y, t=uTime; vec3 col=vec3(0.); float inten=0.;
+      for(int p=0;p<128;p++){ vec2 ap=noteAP(p); float a=ap.x+0.6*ap.y; if(a<0.01) continue;
+        float d=x-pitchPos(p); float k=exp(-d*d/(2.*0.035*0.035)); col+=a*k*noteCol(p); inten+=a*k; }
+      float base=0.74+0.09*sin(TAU*1.1*x+0.35*t)+0.06*sin(TAU*2.7*x-0.6*t+1.3)+0.03*sin(TAU*6.*x+1.1*t+0.4);
+      float height=0.10+0.20*tanh(inten*0.9); float d=base-y;
+      float prof=exp(-max(d,0.)/height)*exp(min(d,0.)/0.035);
+      float glow=exp(-max(d,0.)/(height*2.5))*exp(min(d,0.)/0.12);
+      float up=clamp(d/0.3,0.,1.);
+      float rays=1.-0.30*up*(0.5+0.5*sin(TAU*(14.*x+0.25*sin(TAU*1.7*x+0.5*t)+0.12*y)+2.2*sin(0.7*t+5.*x)));
+      float shim=0.88+0.12*sin(TAU*5.*x+2.3*t+3.*up);
+      vec3 img=(prof*rays*shim*1.5+glow*0.35)*col;
+      vec3 sky=mix(vec3(0.004,0.008,0.025),vec3(0.015,0.03,0.05),y);
+      vec2 g=vec2(vUv.x*aspect,vUv.y)*70.; vec2 id=floor(g); vec2 f=fract(g)-0.5; float r=hash(id);
+      float star=step(0.965,r)*smoothstep(0.3,0.0,length(f-(vec2(hash(id+1.),hash(id+2.))-0.5)*0.5))*(0.6+0.4*sin(t*2.+r*50.));
+      img=sky+img+star*0.4*(1.-clamp(dot(img,vec3(1.)),0.,1.));
+      float hl=0.93+0.025*sin(TAU*1.3*x+1.)+0.012*sin(TAU*4.1*x); float hm=smoothstep(-0.006,0.006,y-hl);
+      img=img*(1.-hm)+sky*0.6*hm;
+      o=vec4(dither(1.-exp(-img*1.25)),1.); }`);
+  P.nebula = program(`void main(){
+      float t=uTime; vec2 q=vec2((vUv.x-0.5)*aspect,vUv.y-0.5); float r=length(q)/0.5, th=atan(q.y,q.x);
+      float th2=th+0.10*t/(0.25+r)+1.9*r+0.3*sin(3.*th+0.5*t+4.*r)+0.2*sin(5.*th-0.4*t-6.*r);
+      float c2=cos(th2), s2=sin(th2), wob=0.05*sin(4.*th2+t);
+      float fil=0.72+0.28*sin(7.*th2+9.*r-0.8*t)*sin(5.*r-0.3*t);
+      float hole=smoothstep(0.04,0.22,r);
+      vec3 img=vec3(0.), hz=vec3(0.); float asum=0.;
+      for(int p=0;p<128;p++){ vec2 ap=noteAP(p); float a=ap.x+0.7*ap.y; if(a<0.02) continue; asum+=a;
+        float tp=float(p-12*(p/12))/12.*TAU-PI/2.; float rp=0.92-0.80*pitchPos(p); float cs=c2*cos(tp)+s2*sin(tp)-1.;
+        vec3 nc=noteCol(p);
+        img+=exp(cs*6.)*exp(-pow(r-rp-wob,2.)/(2.*0.075*0.075))*fil*a*1.8*hole*nc;
+        hz+=exp(cs*2.5)*exp(-pow(r-rp,2.)/(2.*0.2*0.2))*a*0.30*nc; }
+      float core=exp(-r*r/0.03)*0.5*min(asum,3.)/3.;
+      img+=hz+core+vec3(0.004,0.006,0.018)*(1.-0.5*clamp(r,0.,1.));
+      o=vec4(dither(1.-exp(-img*1.5)),1.); }`);
+  P.lava = program(`void main(){
+      float t=uTime; float vx=vUv.x*aspect, vy=1.-vUv.y;
+      float X=vx+0.03*sin(TAU*vy*1.3+0.9*t)+0.02*sin(TAU*vy*2.9-1.3*t);
+      float Y=vy+0.03*sin(TAU*vx*0.9-0.7*t)+0.02*sin(TAU*vx*2.3+1.1*t);
+      float mass=0., gm=0.; vec3 col=vec3(0.), gc=vec3(0.);
+      for(int p=0;p<128;p++){ vec2 ap=noteAP(p); float a=ap.x+0.6*ap.y; if(a<0.03) continue;
+        float pc=float(p-12*(p/12)); float cx=(0.1+0.8*pitchPos(p))*aspect+0.06*sin(0.4*t+pc);
+        float cy=0.5+0.28*sin(0.23*t*(1.+0.13*pc)+1.7*pc); float sg=0.06+0.06*sqrt(a);
+        float d2=(X-cx)*(X-cx)+(Y-cy)*(Y-cy); vec3 nc=noteCol(p);
+        float w=a*exp(-d2/(2.*sg*sg)); mass+=w; col+=w*nc;
+        float w2=a*exp(-d2/(2.*6.8*sg*sg))*0.25; gm+=w2; gc+=w2*nc; }
+      col/=(mass+1e-4); float lum=dot(col,vec3(0.3,0.59,0.11)); col=clamp(lum+(col-lum)*1.3,0.,1.);
+      float alpha=smoothstep(0.06,0.45,mass), shade=0.55+0.45*tanh(mass*1.3);
+      vec3 body=col*alpha*shade*1.3; vec3 glow=(gc/(gm+1e-4))*(1.-exp(-gm*1.5))*0.3;
+      vec3 bg=vec3(0.012,0.01,0.03)*(1.-0.5*vy);
+      o=vec4(dither(1.-exp(-(bg+body+glow)*1.2)),1.); }`);
+}
+
+/* ===================================================================== simulation state */
+const MODES = ['pipes', 'ring', 'aurora', 'river', 'nebula', 'lava'];
+let mode = 'pipes', sim = null, rv = null;
+let vel, dye, div, curl, prs;
+function initTargets() {
+  const aspect = canvas.width / canvas.height;
+  const sh = 128, sw = Math.round(sh * aspect), dh = 512, dw = Math.round(dh * aspect);
+  vel = createDouble(sw, sh, gl.LINEAR); dye = createDouble(dw, dh, gl.LINEAR);
+  div = createFBO(sw, sh, gl.NEAREST); curl = createFBO(sw, sh, gl.NEAREST); prs = createDouble(sw, sh, gl.NEAREST);
+  const rh = 360, rw = Math.round(rh * aspect);
+  rv = createDouble(rw, rh, gl.LINEAR);
+}
+function fluidStep(dt, aspect, t, m) {
+  const pipes = m === 'pipes';
+  const common = { aspect, uTime: t, ...noteUnits() };
+  draw(P.emit, vel.write, { ...common, uTarget: bindTex(0, vel.read.tex), uKind: I(0), uMode: I(pipes ? 0 : 1), uDt: dt, uForce: pipes ? 760 : 320, uDye: 0 }); vel.swap();
+  draw(P.emit, dye.write, { ...common, uTarget: bindTex(0, dye.read.tex), uKind: I(1), uMode: I(pipes ? 0 : 1), uDt: dt, uForce: 0, uDye: pipes ? 3.6 : 3.4 }); dye.swap();
+  draw(P.curl, curl, { uVel: bindTex(0, vel.read.tex) });
+  draw(P.vort, vel.write, { uVel: bindTex(0, vel.read.tex), uCurl: bindTex(1, curl.tex), uStr: 22, uDt: dt }); vel.swap();
+  draw(P.div, div, { uVel: bindTex(0, vel.read.tex) });
+  draw(P.clear, prs.write, { uT: bindTex(0, prs.read.tex), uV: 0.8 }); prs.swap();
+  for (let i = 0; i < 20; i++) { draw(P.press, prs.write, { uP: bindTex(0, prs.read.tex), uDiv: bindTex(1, div.tex) }); prs.swap(); }
+  draw(P.grad, vel.write, { uP: bindTex(0, prs.read.tex), uVel: bindTex(1, vel.read.tex) }); vel.swap();
+  const vt = [vel.tx, vel.ty];
+  draw(P.adv, vel.write, { uVel: bindTex(0, vel.read.tex), uSrc: bindTex(1, vel.read.tex), uVTexel: vt, uDt: dt, uDiss: pipes ? 0.45 : 0.5 }); vel.swap();
+  draw(P.adv, dye.write, { uVel: bindTex(0, vel.read.tex), uSrc: bindTex(1, dye.read.tex), uVTexel: vt, uDt: dt, uDiss: pipes ? 0.75 : 0.6 }); dye.swap();
+  draw(P.fdisp, null, { uDye: bindTex(0, dye.read.tex), uMode: I(pipes ? 0 : 1), uTime: t });
+}
+function riverStep(dt, aspect, t) {
+  draw(P.rstep, rv.write, { uPrev: bindTex(0, rv.read.tex), uDt: dt, uTime: t, aspect, ...noteUnits() }); rv.swap();
+  draw(P.rdisp, null, { uR: bindTex(0, rv.read.tex), uPx: [1 / rv.w, 1 / rv.h], uTime: t });
+}
+
+/* ===================================================================== organ pipes overlay (2D) */
+function drawPipes() {
+  const W = ov.width, H = ov.height; octx.clearRect(0, 0, W, H);
+  if (mode !== 'pipes') return;
+  const N = 73, pa = new Float32Array(N);
+  for (let p = 0; p < 128; p++) { const i = clamp(p, 24, 96) - 24; pa[i] = Math.max(pa[i], amp[p] + 0.4 * pulse[p]); }
+  const pw = 0.94 * W / N, baseY = H * (1 - 0.05);
+  // wind-chest
+  let g = octx.createLinearGradient(0, baseY, 0, H); g.addColorStop(0, '#3b2a1c'); g.addColorStop(1, '#120b06');
+  octx.fillStyle = g; octx.fillRect(0, baseY, W, H - baseY);
+  octx.fillStyle = '#8a6a45'; octx.fillRect(0, baseY, W, 2);
+  for (let i = 0; i < N; i++) {
+    const pp = i / 72, cx = (0.03 + 0.94 * pp) * W, w = pw * 0.78;
+    const topY = H * (1 - (0.16 + 0.30 * Math.pow(1 - pp, 1.3))), c = COLS[i + 24], a = Math.min(1, pa[i]);
+    const mix = 0.12 + 0.88 * a;
+    const metal = [150, 156, 168];
+    const col = [0, 1, 2].map(k => Math.round(metal[k] * (1 - mix) * (0.55 + 0.45 * a) + c[k] * 255 * mix));
+    const gr = octx.createLinearGradient(cx - w / 2, 0, cx + w / 2, 0);
+    gr.addColorStop(0, `rgb(${col.map(v => v * 0.45 | 0)})`); gr.addColorStop(0.3, `rgb(${col.map(v => Math.min(255, v * 1.25) | 0)})`);
+    gr.addColorStop(0.55, `rgb(${col})`); gr.addColorStop(1, `rgb(${col.map(v => v * 0.35 | 0)})`);
+    if (a > 0.04) { octx.shadowColor = `rgba(${c.map(v => v * 255 | 0)},${Math.min(1, a)})`; octx.shadowBlur = 26 * a; }
+    octx.fillStyle = gr; octx.fillRect(cx - w / 2, topY, w, baseY - topY);
+    octx.shadowBlur = 0;
+    // mouth (the open top) glows with the colour of the note
+    const mh = Math.max(2, w * 0.2);
+    octx.fillStyle = `rgb(${c.map(v => (v * 255 * (0.35 + 0.65 * a) + 255 * 0.25 * a) | 0)})`;
+    octx.beginPath(); octx.ellipse(cx, topY, w / 2, mh, 0, 0, 6.2832); octx.fill();
+    // lip slot
+    const lipY = baseY - (baseY - topY) * 0.16;
+    octx.fillStyle = '#0008'; octx.fillRect(cx - w * 0.36, lipY, w * 0.72, Math.max(2, w * 0.18));
+    octx.fillStyle = '#ffffff22'; octx.fillRect(cx - w * 0.28, topY, Math.max(1, w * 0.08), baseY - topY);
+  }
+}
+
+/* ===================================================================== UI + main loop */
+function setStatus(s) { $('status').textContent = s; }
+function setMode(m) {
+  mode = m; document.querySelectorAll('#ui button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  if (m === 'pipes' || m === 'ring') { for (const f of [vel.read, vel.write, dye.read, dye.write, rv.read, rv.write]) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo); gl.clear(gl.COLOR_BUFFER_BIT); } }
+}
+document.querySelectorAll('#ui button[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+function toggleFS() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
+$('fs').onclick = toggleFS;
+let qual = 1; $('q').onchange = e => { qual = +e.target.value; resize(); };
+function resize() {
+  canvas.width = Math.max(2, Math.round(innerWidth * qual)); canvas.height = Math.max(2, Math.round(innerHeight * qual));
+  ov.width = innerWidth; ov.height = innerHeight;
+  if (gl) initTargets();
+}
+addEventListener('resize', resize);
+let idleT = 0;
+addEventListener('mousemove', () => { document.body.classList.remove('idle'); idleT = performance.now(); });
+let last = performance.now(), t0 = last;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min((now - last) / 1000, 0.05); last = now;
+  if (now - idleT > 3500 && $('start').style.display === 'none') document.body.classList.add('idle');
+  playerTick(now); updateNotes(dt); uploadNotes();
+  const t = (now - t0) / 1000, aspect = canvas.width / canvas.height;
+  if (mode === 'pipes' || mode === 'ring') fluidStep(dt, aspect, t, mode);
+  else if (mode === 'river') riverStep(dt, aspect, t);
+  else draw(P[mode], null, { uTime: t, aspect, ...noteUnits() });
+  drawPipes();
+}
+if (gl) {
+  buildPrograms(); resize(); requestAnimationFrame(frame);
+  gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+}
+async function connectMidi() {
+  $('start').style.display = 'none'; idleT = performance.now();
+  const n = await initMidi();
+  if (n) { setStatus($('status').textContent + ' – just play!'); }
+}
+$('goMidi').onclick = $('midiBtn').onclick = connectMidi;
+$('goSample').onclick = playSample;
+$('goUpload').onclick = () => fileEl.click();
+// test hooks
+window.__organ = { noteOn, noteOff, allOff, setMode, MODES, sample: () => playSample() };
+})();
+</script>
+</body>
+</html>
