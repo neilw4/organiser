@@ -529,36 +529,97 @@ function riverStep(dt, aspect, t) {
 }
 
 /* ===================================================================== organ pipes overlay (2D) */
-function drawPipes() {
+function drawPipes(t) {
   const W = ov.width, H = ov.height; octx.clearRect(0, 0, W, H);
   if (mode !== 'pipes') return;
   const N = 73, pa = new Float32Array(N);
   for (let p = 0; p < 128; p++) { const i = clamp(p, 24, 96) - 24; pa[i] = Math.max(pa[i], amp[p] + 0.4 * pulse[p]); }
   const pw = 0.94 * W / N, baseY = H * (1 - 0.05);
-  // wind-chest
-  let g = octx.createLinearGradient(0, baseY, 0, H); g.addColorStop(0, '#3b2a1c'); g.addColorStop(1, '#120b06');
+  const rgb = (c, k = 1, al = 1) => `rgba(${Math.min(255, c[0] * k) | 0},${Math.min(255, c[1] * k) | 0},${Math.min(255, c[2] * k) | 0},${al})`;
+
+  // ---- wooden wind-chest with moulding
+  let g = octx.createLinearGradient(0, baseY, 0, H);
+  g.addColorStop(0, '#6b4c2e'); g.addColorStop(0.12, '#4a331f'); g.addColorStop(1, '#150d07');
   octx.fillStyle = g; octx.fillRect(0, baseY, W, H - baseY);
-  octx.fillStyle = '#8a6a45'; octx.fillRect(0, baseY, W, 2);
+  octx.fillStyle = '#c09a68'; octx.fillRect(0, baseY - 3, W, 3);                      // top moulding
+  octx.fillStyle = '#2a1b0f'; octx.fillRect(0, baseY, W, 2);
+  octx.fillStyle = '#00000055'; octx.fillRect(0, baseY + (H - baseY) * 0.42, W, 2);
+  octx.fillStyle = '#ffffff10'; octx.fillRect(0, baseY + (H - baseY) * 0.42 + 2, W, 1);
+  octx.globalCompositeOperation = 'lighter';                                           // coloured light spilling on the wood
   for (let i = 0; i < N; i++) {
-    const pp = i / 72, cx = (0.03 + 0.94 * pp) * W, w = pw * 0.78;
-    const topY = H * (1 - (0.16 + 0.30 * Math.pow(1 - pp, 1.3))), c = COLS[i + 24], a = Math.min(1, pa[i]);
-    const mix = 0.12 + 0.88 * a;
-    const metal = [150, 156, 168];
-    const col = [0, 1, 2].map(k => Math.round(metal[k] * (1 - mix) * (0.55 + 0.45 * a) + c[k] * 255 * mix));
-    const gr = octx.createLinearGradient(cx - w / 2, 0, cx + w / 2, 0);
-    gr.addColorStop(0, `rgb(${col.map(v => v * 0.45 | 0)})`); gr.addColorStop(0.3, `rgb(${col.map(v => Math.min(255, v * 1.25) | 0)})`);
-    gr.addColorStop(0.55, `rgb(${col})`); gr.addColorStop(1, `rgb(${col.map(v => v * 0.35 | 0)})`);
-    if (a > 0.04) { octx.shadowColor = `rgba(${c.map(v => v * 255 | 0)},${Math.min(1, a)})`; octx.shadowBlur = 26 * a; }
-    octx.fillStyle = gr; octx.fillRect(cx - w / 2, topY, w, baseY - topY);
+    const a = Math.min(1, pa[i]); if (a < 0.03) continue;
+    const cx = (0.03 + 0.94 * i / 72) * W, c = COLS[i + 24].map(v => v * 255), r = pw * 3.2;
+    const rg = octx.createRadialGradient(cx, baseY, 0, cx, baseY, r);
+    rg.addColorStop(0, rgb(c, 1, 0.55 * a)); rg.addColorStop(1, rgb(c, 1, 0));
+    octx.fillStyle = rg; octx.fillRect(cx - r, baseY - 6, r * 2, r * 1.2);
+  }
+  octx.globalCompositeOperation = 'source-over';
+
+  // ---- pipes (drawn left→right; slightly narrower towards the treble, like real scaling)
+  for (let i = 0; i < N; i++) {
+    const pp = i / 72, cx = (0.03 + 0.94 * pp) * W, w = pw * (0.98 - 0.30 * pp);
+    const topY = H * (1 - (0.16 + 0.30 * Math.pow(1 - pp, 1.3))), len = baseY - topY;
+    const footH = Math.min(len * 0.2, w * 2.1), footTop = baseY - footH;
+    const mouthH = w * 0.8, mouthBot = footTop - w * 0.04, mouthTop = mouthBot - mouthH;
+    const c = COLS[i + 24].map(v => v * 255), a = Math.min(1, pa[i]);
+    const flick = 0.9 + 0.1 * Math.sin(t * 38 + i * 1.9);
+    const tint = 0.16 + 0.62 * a;                                                     // idle pipes keep a hint of their note colour
+    const metal = [0, 1, 2].map(k => [206, 210, 222][k] * (1 - tint) + c[k] * tint);
+    const x0 = cx - w / 2, x1 = cx + w / 2;
+
+    // soft shadow behind the pipe
+    octx.fillStyle = '#00000030'; octx.fillRect(x1 - w * 0.1, topY + 4, w * 0.45, len);
+
+    const body = octx.createLinearGradient(x0, 0, x1, 0);
+    [[0, 0.30], [0.10, 0.75], [0.26, 1.22], [0.40, 1.0], [0.62, 0.62], [0.85, 0.36], [1, 0.22]].forEach(([p, k]) => body.addColorStop(p, rgb(metal, k)));
+    if (a > 0.04) { octx.shadowColor = rgb(c, 1, Math.min(1, a) * 0.9); octx.shadowBlur = 24 * a; }
+
+    // foot (cone narrowing to the toe)
+    octx.fillStyle = body; octx.beginPath();
+    octx.moveTo(cx - w * 0.47, footTop); octx.lineTo(cx + w * 0.47, footTop);
+    octx.lineTo(cx + w * 0.14, baseY); octx.lineTo(cx - w * 0.14, baseY); octx.closePath(); octx.fill();
+    // body cylinder
+    octx.fillRect(x0, topY, w, footTop - topY + 1);
     octx.shadowBlur = 0;
-    // mouth (the open top) glows with the colour of the note
-    const mh = Math.max(2, w * 0.2);
-    octx.fillStyle = `rgb(${c.map(v => (v * 255 * (0.35 + 0.65 * a) + 255 * 0.25 * a) | 0)})`;
-    octx.beginPath(); octx.ellipse(cx, topY, w / 2, mh, 0, 0, 6.2832); octx.fill();
-    // lip slot
-    const lipY = baseY - (baseY - topY) * 0.16;
-    octx.fillStyle = '#0008'; octx.fillRect(cx - w * 0.36, lipY, w * 0.72, Math.max(2, w * 0.18));
-    octx.fillStyle = '#ffffff22'; octx.fillRect(cx - w * 0.28, topY, Math.max(1, w * 0.08), baseY - topY);
+
+    // ears beside the mouth on the wider pipes
+    if (w > 7) { octx.fillRect(x0 - w * 0.07, mouthTop + mouthH * 0.12, w * 0.07, mouthH * 0.8); octx.fillRect(x1, mouthTop + mouthH * 0.12, w * 0.07, mouthH * 0.8); }
+
+    // mouth: dark cut-up with the note's light glowing inside
+    const mx = cx - w * 0.38, mw = w * 0.76;
+    octx.fillStyle = '#0a0705'; octx.beginPath();
+    octx.moveTo(mx, mouthBot); octx.lineTo(mx, mouthTop + mw * 0.12);
+    octx.quadraticCurveTo(cx, mouthTop - mw * 0.1, mx + mw, mouthTop + mw * 0.12); octx.lineTo(mx + mw, mouthBot); octx.closePath(); octx.fill();
+    if (a > 0.03) {
+      const mg = octx.createRadialGradient(cx, mouthBot - mouthH * 0.3, 0, cx, mouthBot - mouthH * 0.3, w * 0.6);
+      mg.addColorStop(0, rgb(c, 1.15, 0.95 * a * flick)); mg.addColorStop(1, rgb(c, 1, 0));
+      octx.fillStyle = mg; octx.fillRect(mx, mouthTop, mw, mouthH);
+    }
+    octx.fillStyle = rgb(metal, 1.3, 0.9); octx.fillRect(mx - 0.5, mouthBot - 1.5, mw + 1, Math.max(1.5, w * 0.07));     // lower lip
+    octx.strokeStyle = rgb(metal, 1.4, 0.8); octx.lineWidth = Math.max(1, w * 0.06); octx.beginPath();
+    octx.moveTo(mx, mouthTop + mw * 0.12); octx.quadraticCurveTo(cx, mouthTop - mw * 0.1, mx + mw, mouthTop + mw * 0.12); octx.stroke();  // upper lip
+
+    // specular highlight streak
+    const sp = octx.createLinearGradient(0, topY, 0, footTop);
+    sp.addColorStop(0, '#ffffff66'); sp.addColorStop(0.7, '#ffffff22'); sp.addColorStop(1, '#ffffff00');
+    octx.fillStyle = sp; octx.fillRect(cx - w * 0.25, topY + 2, Math.max(1, w * 0.07), mouthTop - topY - 2);
+    // body seam / ring near the top
+    octx.fillStyle = '#00000030'; octx.fillRect(x0, topY + w * 0.55, w, Math.max(1, w * 0.05));
+    octx.fillStyle = '#ffffff30'; octx.fillRect(x0, topY + w * 0.55 + Math.max(1, w * 0.05), w, 1);
+
+    // open top: bright rim, dark bore, glowing with the note colour
+    const rim = octx.createLinearGradient(x0, 0, x1, 0);
+    rim.addColorStop(0, rgb(metal, 0.5)); rim.addColorStop(0.3, rgb(metal, 1.35)); rim.addColorStop(1, rgb(metal, 0.45));
+    const ry = Math.max(2, w * 0.17);
+    octx.fillStyle = rim; octx.beginPath(); octx.ellipse(cx, topY, w / 2, ry, 0, 0, 6.2832); octx.fill();
+    octx.fillStyle = '#0c0907'; octx.beginPath(); octx.ellipse(cx, topY + 0.5, w * 0.42, ry * 0.76, 0, 0, 6.2832); octx.fill();
+    if (a > 0.02) {
+      const bg = octx.createRadialGradient(cx, topY, 0, cx, topY, w * 0.5);
+      bg.addColorStop(0, rgb(c, 1.3, Math.min(1, a * 1.2) * flick)); bg.addColorStop(1, rgb(c, 1, 0.15 * a));
+      octx.fillStyle = bg; octx.beginPath(); octx.ellipse(cx, topY + 0.5, w * 0.42, ry * 0.76, 0, 0, 6.2832); octx.fill();
+    }
+    // dark ring where the foot enters the wood
+    octx.fillStyle = '#0006'; octx.beginPath(); octx.ellipse(cx, baseY, w * 0.2, Math.max(1.5, w * 0.06), 0, 0, 6.2832); octx.fill();
   }
 }
 
@@ -590,7 +651,7 @@ function frame(now) {
   if (mode === 'pipes' || mode === 'ring') fluidStep(dt, aspect, t, mode);
   else if (mode === 'river') riverStep(dt, aspect, t);
   else draw(P[mode], null, { uTime: t, aspect, ...noteUnits() });
-  drawPipes();
+  drawPipes(t);
 }
 if (gl) {
   buildPrograms(); resize(); requestAnimationFrame(frame);
