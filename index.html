@@ -443,6 +443,31 @@ function buildPrograms() {
       vec3 img=c+0.7*b+0.006; o=vec4(dither(1.-exp(-img*1.6)),1.); }`);
 
   /* ---- analytic scenes ---- */
+  P.pipesAurora = program(`void main(){
+      float x=vUv.x, y=vUv.y, t=uTime; vec3 img=vec3(0.);
+      for(int p=0;p<128;p++){
+        vec2 ap=noteAP(p); float a=ap.x+0.5*ap.y; if(a<0.01) continue;
+        float pp=pitchPos(p), fp=float(p);
+        float px=0.03+0.94*pp, top=pipeTop(pp)+0.008;
+        float h=y-top; float hh=max(h,0.);
+        float sway=(0.010*sin(t*0.9+fp*0.7+hh*7.)+0.018*sin(t*0.5+hh*3.+fp*1.3))*smoothstep(0.,0.35,hh);
+        float dx=(x-px-sway)*aspect;
+        float wd=0.011+0.035*hh;                                    // curtain widens as it rises
+        float H=0.14+0.50*a;
+        float start=smoothstep(-0.012,0.02,h);
+        float fall=exp(-hh/H)*start;
+        float ray=0.70+0.30*sin(dx*260.+t*1.3+fp*2.1);               // vertical striations
+        float band=0.82+0.18*sin(hh*28.-t*2.2+fp);                    // slow ripples travelling up
+        float shim=0.88+0.12*sin(t*2.7+hh*16.+fp*1.1);
+        vec3 nc=noteCol(p);
+        img+=nc*a*exp(-dx*dx/(2.*wd*wd))*fall*ray*band*shim*1.5;
+        img+=nc*a*0.30*exp(-dx*dx/(2.*9.*wd*wd))*exp(-hh/(H*1.7))*start;   // soft shared glow joins neighbouring curtains
+      }
+      vec3 sky=mix(vec3(0.015,0.03,0.05),vec3(0.003,0.006,0.02),y);
+      vec2 g=vec2(vUv.x*aspect,vUv.y)*70.; vec2 id=floor(g); vec2 f=fract(g)-0.5; float r=hash(id);
+      float star=step(0.965,r)*smoothstep(0.3,0.0,length(f-(vec2(hash(id+1.),hash(id+2.))-0.5)*0.5))*(0.6+0.4*sin(t*2.+r*50.))*smoothstep(0.35,0.7,y);
+      img=sky+img+star*0.4*(1.-clamp(dot(img,vec3(1.)),0.,1.));
+      o=vec4(dither(1.-exp(-img*1.35)),1.); }`);
   P.aurora = program(`void main(){
       float x=vUv.x, y=1.-vUv.y, t=uTime; vec3 col=vec3(0.); float inten=0.;
       for(int p=0;p<128;p++){ vec2 ap=noteAP(p); float a=ap.x+0.6*ap.y; if(a<0.01) continue;
@@ -627,7 +652,7 @@ function drawPipes(t) {
 function setStatus(s) { $('status').textContent = s; }
 function setMode(m) {
   mode = m; document.querySelectorAll('#ui button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
-  if (m === 'pipes' || m === 'ring') { for (const f of [vel.read, vel.write, dye.read, dye.write, rv.read, rv.write]) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo); gl.clear(gl.COLOR_BUFFER_BIT); } }
+  if (m === 'ring') { for (const f of [vel.read, vel.write, dye.read, dye.write, rv.read, rv.write]) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo); gl.clear(gl.COLOR_BUFFER_BIT); } }
 }
 document.querySelectorAll('#ui button[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 function toggleFS() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
@@ -648,7 +673,8 @@ function frame(now) {
   if (now - idleT > 3500 && $('start').style.display === 'none') document.body.classList.add('idle');
   playerTick(now); updateNotes(dt); uploadNotes();
   const t = (now - t0) / 1000, aspect = canvas.width / canvas.height;
-  if (mode === 'pipes' || mode === 'ring') fluidStep(dt, aspect, t, mode);
+  if (mode === 'pipes') draw(P.pipesAurora, null, { uTime: t, aspect, ...noteUnits() });
+  else if (mode === 'ring') fluidStep(dt, aspect, t, mode);
   else if (mode === 'river') riverStep(dt, aspect, t);
   else draw(P[mode], null, { uTime: t, aspect, ...noteUnits() });
   drawPipes(t);
