@@ -380,14 +380,14 @@ vec3 starLayer(vec2 uv,float scale,float thr,float size,float t,float seed,float
   vec2 g=vec2(uv.x*aspect,uv.y)*scale; vec2 id=floor(g); vec2 f=fract(g)-0.5;
   float r=hash(id+seed); if(r<thr) return vec3(0.);
   vec2 off=(vec2(hash(id+seed+1.),hash(id+seed+2.))-0.5)*0.6; vec2 q=f-off; float d=length(q);
-  float tw=0.5+0.5*sin(t*(1.2+3.5*hash(id+seed+3.))+r*60.); tw=0.12+0.88*tw*tw;      // each star twinkles at its own rate
+  float tw=0.5+0.5*sin(t*(0.4+1.1*hash(id+seed+3.))+r*60.); tw=0.12+0.88*tw*tw;      // each star twinkles at its own rate
   float core=smoothstep(size,0.,d)*tw;
   float spark=glint*tw*(exp(-abs(q.x)*55.)*exp(-abs(q.y)*7.)+exp(-abs(q.y)*55.)*exp(-abs(q.x)*7.));
   vec3 tint=mix(vec3(0.75,0.88,1.),vec3(1.,0.9,0.7),hash(id+seed+4.));
   return tint*(core+spark);
 }
-vec3 moonLayer(vec2 uv,float t){                              // gentle crescent that takes about four minutes to cross the sky
-  float ph=fract(t/240.+0.12);
+vec3 moonLayer(vec2 uv,float t){                              // gentle crescent that takes about six minutes to cross the sky
+  float ph=fract(t/360.+0.12);
   vec2 c=vec2(mix(-0.08,1.08,ph)*aspect, 0.80+0.09*sin(ph*PI));
   vec2 p=vec2(uv.x*aspect,uv.y)-c;
   float R=0.042, a=0.9+0.5*ph;
@@ -521,8 +521,7 @@ function buildPrograms() {
       vec3 c=1.-exp(-texture(uDye,vUv).rgb*1.5);
       vec3 bg=mix(vec3(0.012,0.012,0.03),vec3(0.02,0.026,0.055),vUv.y);
       if(uMode==0) bg+=vec3(0.03,0.02,0.01)*smoothstep(0.12,0.0,vUv.y);
-      vec3 st=vec3(0.); if(uMode!=0) st=starField(vUv,uTime)*smoothstep(0.06,0.45,vUv.y)+moonLayer(vUv,uTime);   // no stars behind the organ-fluid scene
-      o=vec4(dither(bg+c+st*(1.-clamp(dot(c,vec3(1.)),0.,1.))),1.); }`);
+      o=vec4(dither(bg+c),1.); }`);
 
   /* ---- river (feedback buffer) ---- */
   P.rstep = program(`uniform sampler2D uPrev; uniform float uDt; uniform vec2 texel;
