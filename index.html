@@ -40,6 +40,7 @@
   <label class="chk"><input type="checkbox" id="snd"> browser organ sound</label>
   <button id="midiBtn" title="Use a MIDI keyboard / organ">Connect organ</button>
   <button id="sampleBtn" title="Play the built-in example organ piece">Sample piece</button>
+  <button id="micBtn" title="Listen through the microphone and work out the notes">Microphone</button>
   <button id="uploadBtn" title="Open a .mid file (or drop one on the page)">Upload MIDI</button>
   <input type="file" id="file" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
   <span id="transport" hidden><button id="pp">⏸</button> <input type="range" id="seek" min="0" max="1000" value="0" style="width:16vw;vertical-align:middle"> <span id="tm"></span> <label class="chk"><input type="checkbox" id="loop" checked> loop</label></span>
@@ -54,6 +55,7 @@
   <div style="display:flex;flex-wrap:wrap;gap:12px;justify-content:center">
     <button class="go" id="goMidi">🎹 Connect my MIDI organ</button>
     <button class="go" id="goSample">▶ Play the sample piece</button>
+    <button class="go" id="goMic">🎤 Listen with microphone</button>
     <button class="go" id="goUpload">📂 Upload a MIDI file</button>
   </div>
   <p style="font-size:13px">Live MIDI needs Chrome, Edge or Opera (Firefox needs an add-on, Safari has no Web MIDI). Nothing is uploaded anywhere – it all runs in your browser.<br>
@@ -264,6 +266,81 @@ const playSample = () => { $('start').style.display = 'none'; loadSong(b64ToBuf(
 $('sampleBtn').onclick = playSample;
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); $('start').style.display = 'none'; openFile(e.dataTransfer.files[0]); });
+
+/* ===================================================================== microphone: work out the notes from what it hears */
+const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const midiName = p => NAMES[p % 12] + (Math.floor(p / 12) - 1);
+let micCtx = null, micStream = null, analyser = null, spec = null, micOn = false, lastMic = 0, lastHeard = 0;
+const micOnC = new Uint8Array(128), micOffC = new Uint8Array(128), micSound = new Uint8Array(128), micSal = new Float32Array(128);
+const micBtn = $('micBtn');
+async function micToggle() {
+  $('start').style.display = 'none';
+  if (micOn) return micStop();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { setStatus('The microphone needs a secure page (https or localhost)'); return; }
+  try { micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); }
+  catch (e) { setStatus('Microphone blocked: ' + e.message); return; }
+  setPlaying(false); autoSound = false;
+  if (sndBox.checked) { sndBox.checked = false; sndBox.onchange(); }
+  sndBox.disabled = true;                                        // browser sound off while listening, to avoid feedback
+  micCtx = new (window.AudioContext || window.webkitAudioContext)();
+  analyser = micCtx.createAnalyser(); analyser.fftSize = 16384; analyser.smoothingTimeConstant = 0.45;
+  micCtx.createMediaStreamSource(micStream).connect(analyser);   // deliberately not routed to the speakers
+  spec = new Float32Array(analyser.frequencyBinCount);
+  micOn = true; micBtn.classList.add('on'); micBtn.textContent = 'Stop listening';
+  setStatus('Listening… play the organ near the microphone (notes from about C2 to C7)');
+}
+function micStop() {
+  micOn = false;
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  if (micCtx) micCtx.close(); micCtx = null; micStream = null;
+  for (let p = 0; p < 128; p++) if (micSound[p]) noteOff(p);
+  micSound.fill(0); micOnC.fill(0); micOffC.fill(0);
+  sndBox.disabled = false; micBtn.classList.remove('on'); micBtn.textContent = 'Microphone'; setStatus('');
+}
+function micTick(now) {
+  if (!micOn || now - lastMic < 40) return; lastMic = now;
+  analyser.getFloatFrequencyData(spec);
+  const binHz = micCtx.sampleRate / analyser.fftSize;
+  const k0 = Math.max(4, Math.floor(60 / binHz)), k1 = Math.min(spec.length - 5, Math.ceil(2300 / binHz));
+  let maxdB = -200; for (let k = k0; k <= k1; k++) if (spec[k] > maxdB) maxdB = spec[k];
+  const sal = micSal; sal.fill(0);
+  if (maxdB > -85) {                                             // otherwise: silence
+    const floor = Math.max(-100, maxdB - 36), cands = [];
+    for (let k = k0; k <= k1; k++) {
+      const b = spec[k]; if (b < floor || b < spec[k - 1] || b < spec[k + 1]) continue;
+      if (b - 0.5 * (spec[k - 3] + spec[k + 3]) < 5) continue;   // must be a sharp spectral peak
+      const a = spec[k - 1], c = spec[k + 1], den = a - 2 * b + c, d = den < 0 ? 0.5 * (a - c) / den : 0;
+      const f = (k + d) * binHz; cands.push({ f, db: b - 0.25 * (a - c) * d, m: 69 + 12 * Math.log2(f / 440) });
+    }
+    const acc = [];                                              // lowest first; drop peaks that are just harmonics of an accepted note
+    for (const c of cands) {
+      let harm = false;
+      for (const a of acc) {
+        const r = c.f / a.f, h = Math.round(r);
+        if (h >= 2 && h <= 8 && Math.abs(12 * Math.log2(r / h)) < 0.35 && c.db < a.db - 1) { harm = true; break; }   // clearly weaker than the fundamental => just a harmonic
+      }
+      if (!harm) acc.push(c);
+    }
+    acc.sort((x, y) => y.db - x.db);
+    for (const c of acc.slice(0, 10)) {
+      const p = Math.round(c.m); if (p < 28 || p > 108) continue;
+      sal[p] = Math.max(sal[p], 0.25 + 0.75 * clamp((c.db - floor) / (maxdB - floor + 1e-6), 0, 1));
+    }
+  }
+  const heard = [];
+  for (let p = 28; p <= 108; p++) {
+    if (sal[p] > 0) {
+      micOnC[p] = Math.min(255, micOnC[p] + 1); micOffC[p] = 0;
+      if (!micSound[p] && micOnC[p] >= 2) { micSound[p] = 1; liveInput(); noteOn(p, 35 + 90 * sal[p]); }
+      if (micSound[p]) { held[p] = 0.55 + 0.45 * sal[p]; heard.push(p); }
+    } else {
+      micOnC[p] = 0;
+      if (micSound[p]) { if (++micOffC[p] >= 4) { micSound[p] = 0; noteOff(p); } else heard.push(p); }
+    }
+  }
+  if (now - lastHeard > 300) { lastHeard = now; setStatus('Hearing: ' + (heard.length ? heard.map(midiName).join(' ') : '–')); }
+}
+micBtn.onclick = micToggle;
 
 /* ===================================================================== computer-keyboard fallback */
 const KEYMAP = 'awsedftgyhujkolp;'; let kbOct = 0; const kbDown = new Set();
@@ -668,7 +745,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min((now - last) / 1000, 0.05); last = now;
   if (now - idleT > 3500 && $('start').style.display === 'none') document.body.classList.add('idle');
-  playerTick(now); updateNotes(dt); uploadNotes();
+  playerTick(now); micTick(now); updateNotes(dt); uploadNotes();
   const t = (now - t0) / 1000, aspect = canvas.width / canvas.height;
   if (mode === 'pipes') draw(P.pipesAurora, null, { uTime: t, aspect, ...noteUnits() });
   else if (mode === 'ring' || mode === 'pipesfluid') fluidStep(dt, aspect, t, mode);
@@ -688,6 +765,7 @@ async function connectMidi() {
 $('goMidi').onclick = $('midiBtn').onclick = connectMidi;
 $('goSample').onclick = playSample;
 $('goUpload').onclick = () => fileEl.click();
+$('goMic').onclick = micToggle;
 // test hooks
 window.__organ = { noteOn, noteOff, allOff, setMode, MODES, sample: () => playSample() };
 })();
