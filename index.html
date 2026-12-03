@@ -299,6 +299,20 @@ uniform sampler2D uNotes, uCols; uniform float uTime, aspect;
 const float PI=3.14159265, TAU=6.2831853;
 float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
 vec3 dither(vec3 c){ return c+(hash(vUv*913.7+fract(uTime))-0.5)/255.; }
+vec3 starLayer(vec2 uv,float scale,float thr,float size,float t,float seed,float glint){
+  vec2 g=vec2(uv.x*aspect,uv.y)*scale; vec2 id=floor(g); vec2 f=fract(g)-0.5;
+  float r=hash(id+seed); if(r<thr) return vec3(0.);
+  vec2 off=(vec2(hash(id+seed+1.),hash(id+seed+2.))-0.5)*0.6; vec2 q=f-off; float d=length(q);
+  float tw=0.5+0.5*sin(t*(1.2+3.5*hash(id+seed+3.))+r*60.); tw=0.12+0.88*tw*tw;      // each star twinkles at its own rate
+  float core=smoothstep(size,0.,d)*tw;
+  float spark=glint*tw*(exp(-abs(q.x)*55.)*exp(-abs(q.y)*7.)+exp(-abs(q.y)*55.)*exp(-abs(q.x)*7.));
+  vec3 tint=mix(vec3(0.75,0.88,1.),vec3(1.,0.9,0.7),hash(id+seed+4.));
+  return tint*(core+spark);
+}
+vec3 starField(vec2 uv,float t){
+  return starLayer(uv,90.,0.86,0.20,t,0.,0.)*0.45+starLayer(uv,50.,0.88,0.24,t,10.,0.)*0.7
+        +starLayer(uv,28.,0.90,0.26,t,20.,0.)*1.0+starLayer(uv,13.,0.86,0.22,t,30.,1.)*1.5;
+}
 vec2 noteAP(int p){ return texelFetch(uNotes,ivec2(p,0),0).rg; }
 vec3 noteCol(int p){ return texelFetch(uCols,ivec2(p,0),0).rgb; }
 float pitchPos(int p){ return clamp((float(p)-24.)/72.,0.,1.); }
@@ -419,7 +433,8 @@ function buildPrograms() {
       vec3 c=1.-exp(-texture(uDye,vUv).rgb*1.5);
       vec3 bg=mix(vec3(0.012,0.012,0.03),vec3(0.02,0.026,0.055),vUv.y);
       if(uMode==0) bg+=vec3(0.03,0.02,0.01)*smoothstep(0.12,0.0,vUv.y);
-      o=vec4(dither(bg+c),1.); }`);
+      vec3 st=starField(vUv,uTime)*smoothstep(0.06,0.45,vUv.y);
+      o=vec4(dither(bg+c+st*(1.-clamp(dot(c,vec3(1.)),0.,1.))),1.); }`);
 
   /* ---- river (feedback buffer) ---- */
   P.rstep = program(`uniform sampler2D uPrev; uniform float uDt; uniform vec2 texel;
@@ -440,7 +455,7 @@ function buildPrograms() {
       vec3 c=texture(uR,vUv).rgb, b=vec3(0.);
       for(int i=0;i<8;i++){ float a=float(i)*0.785398; vec2 d=vec2(cos(a),sin(a));
         b+=texture(uR,vUv+d*uPx*5.).rgb*0.07+texture(uR,vUv+d*uPx*14.).rgb*0.05; }
-      vec3 img=c+0.7*b+0.006; o=vec4(dither(1.-exp(-img*1.6)),1.); }`);
+      vec3 img=c+0.7*b+0.006+starField(vUv,uTime)*0.5*(1.-clamp(dot(c,vec3(1.)),0.,1.)); o=vec4(dither(1.-exp(-img*1.6)),1.); }`);
 
   /* ---- analytic scenes ---- */
   P.pipesAurora = program(`void main(){
@@ -463,9 +478,8 @@ function buildPrograms() {
         img+=noteCol(p)*a*0.22*exp(-d*d/(2.*8.*wd*wd))*smoothstep(-0.03,0.06,hh)*exp(-pow(max(hh,0.)/(H*1.5),2.));
       }
       vec3 sky=mix(vec3(0.015,0.03,0.05),vec3(0.003,0.006,0.02),y);
-      vec2 g=vec2(vUv.x*aspect,vUv.y)*70.; vec2 id=floor(g); vec2 f=fract(g)-0.5; float r=hash(id);
-      float star=step(0.965,r)*smoothstep(0.3,0.0,length(f-(vec2(hash(id+1.),hash(id+2.))-0.5)*0.5))*(0.6+0.4*sin(t*2.+r*50.))*smoothstep(0.35,0.7,y);
-      img=sky+img+star*0.4*(1.-clamp(dot(img,vec3(1.)),0.,1.));
+      vec3 star=starField(vUv,t)*smoothstep(0.06,0.45,y);
+      img=sky+img+star*(1.-clamp(dot(img,vec3(1.)),0.,1.));
       o=vec4(dither(1.-exp(-img*1.3)),1.); }`);
   P.aurora = program(`void main(){
       float x=vUv.x, y=1.-vUv.y, t=uTime; vec3 col=vec3(0.); float inten=0.;
@@ -480,9 +494,8 @@ function buildPrograms() {
       float shim=0.88+0.12*sin(TAU*5.*x+2.3*t+3.*up);
       vec3 img=(prof*rays*shim*1.5+glow*0.35)*col;
       vec3 sky=mix(vec3(0.004,0.008,0.025),vec3(0.015,0.03,0.05),y);
-      vec2 g=vec2(vUv.x*aspect,vUv.y)*70.; vec2 id=floor(g); vec2 f=fract(g)-0.5; float r=hash(id);
-      float star=step(0.965,r)*smoothstep(0.3,0.0,length(f-(vec2(hash(id+1.),hash(id+2.))-0.5)*0.5))*(0.6+0.4*sin(t*2.+r*50.));
-      img=sky+img+star*0.4*(1.-clamp(dot(img,vec3(1.)),0.,1.));
+      vec3 star=starField(vUv,t)*smoothstep(0.06,0.45,y);
+      img=sky+img+star*(1.-clamp(dot(img,vec3(1.)),0.,1.));
       float hl=0.93+0.025*sin(TAU*1.3*x+1.)+0.012*sin(TAU*4.1*x); float hm=smoothstep(-0.006,0.006,y-hl);
       img=img*(1.-hm)+sky*0.6*hm;
       o=vec4(dither(1.-exp(-img*1.25)),1.); }`);
@@ -530,11 +543,11 @@ function fluidStep(dt, aspect, t, m) {
   const vt = [vel.tx, vel.ty];
   draw(P.adv, vel.write, { uVel: bindTex(0, vel.read.tex), uSrc: bindTex(1, vel.read.tex), uVTexel: vt, uDt: dt, uDiss: pipes ? 0.45 : 0.5 }); vel.swap();
   draw(P.adv, dye.write, { uVel: bindTex(0, vel.read.tex), uSrc: bindTex(1, dye.read.tex), uVTexel: vt, uDt: dt, uDiss: pipes ? 0.75 : 0.6 }); dye.swap();
-  draw(P.fdisp, null, { uDye: bindTex(0, dye.read.tex), uMode: I(pipes ? 0 : 1), uTime: t });
+  draw(P.fdisp, null, { uDye: bindTex(0, dye.read.tex), uMode: I(pipes ? 0 : 1), uTime: t, aspect });
 }
 function riverStep(dt, aspect, t) {
   draw(P.rstep, rv.write, { uPrev: bindTex(0, rv.read.tex), uDt: dt, uTime: t, aspect, ...noteUnits() }); rv.swap();
-  draw(P.rdisp, null, { uR: bindTex(0, rv.read.tex), uPx: [1 / rv.w, 1 / rv.h], uTime: t });
+  draw(P.rdisp, null, { uR: bindTex(0, rv.read.tex), uPx: [1 / rv.w, 1 / rv.h], uTime: t, aspect });
 }
 
 /* ===================================================================== organ pipes overlay (2D) */
