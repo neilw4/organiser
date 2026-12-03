@@ -1,6 +1,6 @@
 # Organ Lights
 
-Turn MIDI organ music into flowing colour, right in the browser. Six visuals: organ pipes with mixing coloured "sound", fluid ink, aurora, river, nebula and lava lamp.
+Turn MIDI organ music into flowing colour, right in the browser. Six visuals: organ pipes with aurora-style light, organ pipes with mixing fluid, fluid ink, aurora, river and lava lamp.
 
 Each note name has a rainbow colour (the same in every octave); low octaves are darker, high octaves lighter.
 

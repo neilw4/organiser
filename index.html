@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Organ Lights – MIDI to flowing colour</title>
-<meta name="description" content="Live and file-based MIDI visualiser: organ pipes, fluid ink, aurora, river, nebula and lava lamp in rainbow note colours.">
+<meta name="description" content="Live and file-based MIDI visualiser: organ pipes, fluid ink, aurora, river and lava lamp in rainbow note colours.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#dfe6ff}
@@ -30,11 +30,11 @@
 <canvas id="gl"></canvas><canvas id="ov"></canvas>
 
 <div id="ui">
-  <button data-mode="pipes" class="on" title="1">1 Organ pipes</button>
-  <button data-mode="ring" title="2">2 Fluid ink</button>
-  <button data-mode="aurora" title="3">3 Aurora</button>
-  <button data-mode="river" title="4">4 River</button>
-  <button data-mode="nebula" title="5">5 Nebula</button>
+  <button data-mode="pipes" class="on" title="1">1 Organ aurora</button>
+  <button data-mode="pipesfluid" title="2">2 Organ fluid</button>
+  <button data-mode="ring" title="3">3 Fluid ink</button>
+  <button data-mode="aurora" title="4">4 Aurora</button>
+  <button data-mode="river" title="5">5 River</button>
   <button data-mode="lava" title="6">6 Lava lamp</button>
   <select id="inp" title="MIDI input"><option value="all">All MIDI inputs</option></select>
   <label class="chk"><input type="checkbox" id="snd"> browser organ sound</label>
@@ -486,21 +486,6 @@ function buildPrograms() {
       float hl=0.93+0.025*sin(TAU*1.3*x+1.)+0.012*sin(TAU*4.1*x); float hm=smoothstep(-0.006,0.006,y-hl);
       img=img*(1.-hm)+sky*0.6*hm;
       o=vec4(dither(1.-exp(-img*1.25)),1.); }`);
-  P.nebula = program(`void main(){
-      float t=uTime; vec2 q=vec2((vUv.x-0.5)*aspect,vUv.y-0.5); float r=length(q)/0.5, th=atan(q.y,q.x);
-      float th2=th+0.10*t/(0.25+r)+1.9*r+0.3*sin(3.*th+0.5*t+4.*r)+0.2*sin(5.*th-0.4*t-6.*r);
-      float c2=cos(th2), s2=sin(th2), wob=0.05*sin(4.*th2+t);
-      float fil=0.72+0.28*sin(7.*th2+9.*r-0.8*t)*sin(5.*r-0.3*t);
-      float hole=smoothstep(0.04,0.22,r);
-      vec3 img=vec3(0.), hz=vec3(0.); float asum=0.;
-      for(int p=0;p<128;p++){ vec2 ap=noteAP(p); float a=ap.x+0.7*ap.y; if(a<0.02) continue; asum+=a;
-        float tp=float(p-12*(p/12))/12.*TAU-PI/2.; float rp=0.92-0.80*pitchPos(p); float cs=c2*cos(tp)+s2*sin(tp)-1.;
-        vec3 nc=noteCol(p);
-        img+=exp(cs*6.)*exp(-pow(r-rp-wob,2.)/(2.*0.075*0.075))*fil*a*1.8*hole*nc;
-        hz+=exp(cs*2.5)*exp(-pow(r-rp,2.)/(2.*0.2*0.2))*a*0.30*nc; }
-      float core=exp(-r*r/0.03)*0.5*min(asum,3.)/3.;
-      img+=hz+core+vec3(0.004,0.006,0.018)*(1.-0.5*clamp(r,0.,1.));
-      o=vec4(dither(1.-exp(-img*1.5)),1.); }`);
   P.lava = program(`void main(){
       float t=uTime; float vx=vUv.x*aspect, vy=1.-vUv.y;
       float X=vx+0.03*sin(TAU*vy*1.3+0.9*t)+0.02*sin(TAU*vy*2.9-1.3*t);
@@ -520,7 +505,7 @@ function buildPrograms() {
 }
 
 /* ===================================================================== simulation state */
-const MODES = ['pipes', 'ring', 'aurora', 'river', 'nebula', 'lava'];
+const MODES = ['pipes', 'pipesfluid', 'ring', 'aurora', 'river', 'lava'];
 let mode = 'pipes', sim = null, rv = null;
 let vel, dye, div, curl, prs;
 function initTargets() {
@@ -532,7 +517,7 @@ function initTargets() {
   rv = createDouble(rw, rh, gl.LINEAR);
 }
 function fluidStep(dt, aspect, t, m) {
-  const pipes = m === 'pipes';
+  const pipes = m === 'pipesfluid';
   const common = { aspect, uTime: t, ...noteUnits() };
   draw(P.emit, vel.write, { ...common, uTarget: bindTex(0, vel.read.tex), uKind: I(0), uMode: I(pipes ? 0 : 1), uDt: dt, uForce: pipes ? 760 : 320, uDye: 0 }); vel.swap();
   draw(P.emit, dye.write, { ...common, uTarget: bindTex(0, dye.read.tex), uKind: I(1), uMode: I(pipes ? 0 : 1), uDt: dt, uForce: 0, uDye: pipes ? 3.6 : 3.4 }); dye.swap();
@@ -555,7 +540,7 @@ function riverStep(dt, aspect, t) {
 /* ===================================================================== organ pipes overlay (2D) */
 function drawPipes(t) {
   const W = ov.width, H = ov.height; octx.clearRect(0, 0, W, H);
-  if (mode !== 'pipes') return;
+  if (mode !== 'pipes' && mode !== 'pipesfluid') return;
   const N = 73, pa = new Float32Array(N);
   for (let p = 0; p < 128; p++) { const i = clamp(p, 24, 96) - 24; pa[i] = Math.max(pa[i], amp[p] + 0.4 * pulse[p]); }
   const pw = 0.94 * W / N, baseY = H * (1 - 0.05);
@@ -651,7 +636,7 @@ function drawPipes(t) {
 function setStatus(s) { $('status').textContent = s; }
 function setMode(m) {
   mode = m; document.querySelectorAll('#ui button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
-  if (m === 'ring') { for (const f of [vel.read, vel.write, dye.read, dye.write, rv.read, rv.write]) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo); gl.clear(gl.COLOR_BUFFER_BIT); } }
+  if (m === 'ring' || m === 'pipesfluid') { for (const f of [vel.read, vel.write, dye.read, dye.write, rv.read, rv.write]) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo); gl.clear(gl.COLOR_BUFFER_BIT); } }
 }
 document.querySelectorAll('#ui button[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 function toggleFS() { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(); }
@@ -673,7 +658,7 @@ function frame(now) {
   playerTick(now); updateNotes(dt); uploadNotes();
   const t = (now - t0) / 1000, aspect = canvas.width / canvas.height;
   if (mode === 'pipes') draw(P.pipesAurora, null, { uTime: t, aspect, ...noteUnits() });
-  else if (mode === 'ring') fluidStep(dt, aspect, t, mode);
+  else if (mode === 'ring' || mode === 'pipesfluid') fluidStep(dt, aspect, t, mode);
   else if (mode === 'river') riverStep(dt, aspect, t);
   else draw(P[mode], null, { uTime: t, aspect, ...noteUnits() });
   drawPipes(t);
