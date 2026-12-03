@@ -41,6 +41,7 @@
   <button id="midiBtn" title="Use a MIDI keyboard / organ">Connect organ</button>
   <button id="sampleBtn" title="Play the built-in example organ piece">Sample piece</button>
   <button id="micBtn" title="Listen through the microphone and work out the notes">Microphone</button>
+  <span id="micCtl" hidden><label class="chk" title="Lower this if it invents notes in a quiet room, raise it if it misses quiet playing">mic sensitivity <input type="range" id="micSens" min="0" max="100" value="35" style="width:90px;vertical-align:middle"></label></span>
   <button id="uploadBtn" title="Open a .mid file (or drop one on the page)">Upload MIDI</button>
   <input type="file" id="file" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
   <span id="transport" hidden><button id="pp">⏸</button> <input type="range" id="seek" min="0" max="1000" value="0" style="width:16vw;vertical-align:middle"> <span id="tm"></span> <label class="chk"><input type="checkbox" id="loop" checked> loop</label></span>
@@ -273,6 +274,7 @@ const midiName = p => NAMES[p % 12] + (Math.floor(p / 12) - 1);
 let micCtx = null, micStream = null, analyser = null, spec = null, micOn = false, lastMic = 0, lastHeard = 0;
 const micOnC = new Uint8Array(128), micOffC = new Uint8Array(128), micSound = new Uint8Array(128), micSal = new Float32Array(128);
 const micBtn = $('micBtn');
+let micSens = 0.35; $('micSens').oninput = e => { micSens = +e.target.value / 100; };
 async function micToggle() {
   $('start').style.display = 'none';
   if (micOn) return micStop();
@@ -286,7 +288,7 @@ async function micToggle() {
   analyser = micCtx.createAnalyser(); analyser.fftSize = 16384; analyser.smoothingTimeConstant = 0.45;
   micCtx.createMediaStreamSource(micStream).connect(analyser);   // deliberately not routed to the speakers
   spec = new Float32Array(analyser.frequencyBinCount);
-  micOn = true; micBtn.classList.add('on'); micBtn.textContent = 'Stop listening';
+  micOn = true; $('micCtl').hidden = false; micBtn.classList.add('on'); micBtn.textContent = 'Stop listening';
   setStatus('Listening… play the organ near the microphone (notes from about C2 to C7)');
 }
 function micStop() {
@@ -295,20 +297,22 @@ function micStop() {
   if (micCtx) micCtx.close(); micCtx = null; micStream = null;
   for (let p = 0; p < 128; p++) if (micSound[p]) noteOff(p);
   micSound.fill(0); micOnC.fill(0); micOffC.fill(0);
-  sndBox.disabled = false; micBtn.classList.remove('on'); micBtn.textContent = 'Microphone'; setStatus('');
+  sndBox.disabled = false; $('micCtl').hidden = true; micBtn.classList.remove('on'); micBtn.textContent = 'Microphone'; setStatus('');
 }
 function micTick(now) {
   if (!micOn || now - lastMic < 40) return; lastMic = now;
   analyser.getFloatFrequencyData(spec);
   const binHz = micCtx.sampleRate / analyser.fftSize;
   const k0 = Math.max(4, Math.floor(60 / binHz)), k1 = Math.min(spec.length - 5, Math.ceil(2300 / binHz));
-  let maxdB = -200; for (let k = k0; k <= k1; k++) if (spec[k] > maxdB) maxdB = spec[k];
+  let maxdB = -200, sum = 0; for (let k = k0; k <= k1; k++) { sum += spec[k]; if (spec[k] > maxdB) maxdB = spec[k]; }
+  const meanDb = sum / (k1 - k0 + 1);                            // broadband room-noise level
+  const absGate = -62 - 24 * micSens, contrast = 34 - 14 * micSens;
   const sal = micSal; sal.fill(0);
-  if (maxdB > -85) {                                             // otherwise: silence
-    const floor = Math.max(-100, maxdB - 36), cands = [];
+  if (maxdB > absGate && maxdB - meanDb > contrast) {            // loud enough AND clearly tonal – otherwise it is just room noise
+    const floor = Math.max(-100, maxdB - 36, meanDb + contrast * 0.8), cands = [];
     for (let k = k0; k <= k1; k++) {
       const b = spec[k]; if (b < floor || b < spec[k - 1] || b < spec[k + 1]) continue;
-      if (b - 0.5 * (spec[k - 3] + spec[k + 3]) < 5) continue;   // must be a sharp spectral peak
+      if (b - 0.5 * (spec[k - 3] + spec[k + 3]) < 8) continue;   // must be a sharp spectral peak
       const a = spec[k - 1], c = spec[k + 1], den = a - 2 * b + c, d = den < 0 ? 0.5 * (a - c) / den : 0;
       const f = (k + d) * binHz; cands.push({ f, db: b - 0.25 * (a - c) * d, m: 69 + 12 * Math.log2(f / 440) });
     }
@@ -331,7 +335,7 @@ function micTick(now) {
   for (let p = 28; p <= 108; p++) {
     if (sal[p] > 0) {
       micOnC[p] = Math.min(255, micOnC[p] + 1); micOffC[p] = 0;
-      if (!micSound[p] && micOnC[p] >= 2) { micSound[p] = 1; liveInput(); noteOn(p, 35 + 90 * sal[p]); }
+      if (!micSound[p] && micOnC[p] >= 3) { micSound[p] = 1; liveInput(); noteOn(p, 35 + 90 * sal[p]); }
       if (micSound[p]) { held[p] = 0.55 + 0.45 * sal[p]; heard.push(p); }
     } else {
       micOnC[p] = 0;
