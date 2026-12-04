@@ -88,6 +88,7 @@ const COLS = Array.from({ length: 128 }, (_, p) => noteRGB(p));
 
 /* ===================================================================== note engine */
 const held = new Float32Array(128), sus = new Uint8Array(128), amp = new Float32Array(128), pulse = new Float32Array(128);
+const relAge = new Float32Array(128).fill(-1), lvl = new Float32Array(128);   // time since release, brightness frozen at release
 const onAge = new Float32Array(128).fill(9);               // seconds since each note was last struck
 let pedal = false, lastNoteTime = 0;
 function noteOn(p, vel) {
@@ -110,6 +111,8 @@ function updateNotes(dt) {
     amp[p] += (held[p] - amp[p]) * (held[p] > amp[p] ? ua : ud);
     if (amp[p] < 1e-4) amp[p] = 0;
     pulse[p] *= pd; onAge[p] = Math.min(9, onAge[p] + dt);
+    if (held[p] > 0) { relAge[p] = -1; lvl[p] = amp[p]; }
+    else if (lvl[p] > 0) { relAge[p] = relAge[p] < 0 ? 0 : relAge[p] + dt; if (relAge[p] > 1.5) { lvl[p] = 0; relAge[p] = -1; } }
   }
 }
 
@@ -414,7 +417,11 @@ uniform int uRanks;                                          // bit0 back, bit1 
 float snapPP(float pp){ return floor(pp*36.+0.5)/36.; }      // 37 pipe columns
 float pipeX(float pp){ return 0.09+0.82*pp; }
 float rankTop(int r,float pp){ float b=r==0?0.215:(r==1?0.180:0.145); float L=r==0?0.42:(r==1?0.30:0.20); return b+L*(0.5+0.5*pow(1.-pp,1.2)); }
-float pipeTop(float pp){ for(int r=0;r<3;r++){ if(((uRanks>>r)&1)==1) return rankTop(r,pp); } return rankTop(2,pp); }
+int rankFor(float pp){ int r=pp<0.34?0:(pp<0.67?1:2);          // the pipe that voices a note depends on its register
+  if(((uRanks>>r)&1)==1) return r;
+  for(int d=1;d<3;d++){ int a=r-d; if(a>=0 && ((uRanks>>a)&1)==1) return a; int b=r+d; if(b<3 && ((uRanks>>b)&1)==1) return b; }
+  return 2; }
+float pipeTop(float pp){ return rankTop(rankFor(pp),pp); }
 `;
 function compile(type, src) {
   const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -466,22 +473,22 @@ function draw(P, target, uni, texel) {
 }
 
 /* note + colour textures (128 x 1) */
-const noteData = new Float32Array(128 * 4), colData = new Float32Array(128 * 4);
+const noteData = new Float32Array(128 * 2 * 4), colData = new Float32Array(128 * 4);
 let noteTex = null, colTex = null;
 if (gl) {
   for (let p = 0; p < 128; p++) { colData[p * 4] = COLS[p][0]; colData[p * 4 + 1] = COLS[p][1]; colData[p * 4 + 2] = COLS[p][2]; colData[p * 4 + 3] = 1; }
-  const mk = data => {
+  const mk = (data, h) => {
     const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 128, 1, 0, gl.RGBA, gl.FLOAT, data); return t;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 128, h, 0, gl.RGBA, gl.FLOAT, data); return t;
   };
-  noteTex = mk(noteData); colTex = mk(colData);
+  noteTex = mk(noteData, 2); colTex = mk(colData, 1);
 }
 function uploadNotes() {
-  for (let p = 0; p < 128; p++) { noteData[p * 4] = amp[p]; noteData[p * 4 + 1] = pulse[p]; noteData[p * 4 + 2] = onAge[p]; }
+  for (let p = 0; p < 128; p++) { noteData[p * 4] = amp[p]; noteData[p * 4 + 1] = pulse[p]; noteData[p * 4 + 2] = onAge[p]; noteData[(128 + p) * 4] = relAge[p]; noteData[(128 + p) * 4 + 1] = lvl[p]; }
   gl.bindTexture(gl.TEXTURE_2D, noteTex);
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 128, 1, gl.RGBA, gl.FLOAT, noteData);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 128, 2, gl.RGBA, gl.FLOAT, noteData);
 }
 
 /* ===================================================================== shaders */
@@ -563,7 +570,9 @@ function buildPrograms() {
       float disp=0.016*sin(TAU*(1.3*x+0.8*y)+0.4*t)+0.009*sin(TAU*(3.1*x-1.1*y)-0.7*t+1.3)+0.004*sin(TAU*(7.*x+y)+1.1*t);
       float wob=0.88+0.12*sin(TAU*2.3*x+0.5*t)+0.06*sin(TAU*5.1*x-0.8*t+2.);
       for(int p=0;p<128;p++){
-        vec3 nt=texelFetch(uNotes,ivec2(p,0),0).rgb; float a=nt.r+0.5*nt.g; if(a<0.01) continue;
+        vec3 nt=texelFetch(uNotes,ivec2(p,0),0).rgb; vec2 rl=texelFetch(uNotes,ivec2(p,1),0).rg;
+        bool gone=rl.x>=0.;                                            // key released: the curtain keeps its brightness while its bottom lifts away
+        float a=gone?rl.y:nt.r+0.5*nt.g; if(a<0.01) continue;
         float age=nt.b;
         float pp=pitchPos(p);
         float ppc=snapPP(pp); float px=pipeX(ppc), top=pipeTop(ppc);
@@ -574,13 +583,15 @@ function buildPrograms() {
         float reach=H*1.5*(1.-exp(-age*9.));                           // the colour shoots up from the rim in about a quarter of a second
         float lead=1.-smoothstep(reach*0.85,reach+0.03,hh);
         float head=exp(-pow((hh-reach)/0.04,2.))*exp(-age*2.2);         // bright tip racing upward
-        float rise=smoothstep(-0.006,0.03,hh);
+        float cut=gone?H*1.5*(1.-exp(-rl.x*6.)):0.;                    // the bottom edge races up and away from the rim
+        float bot=gone?smoothstep(cut*0.9,cut+0.04,hh)*(1.-smoothstep(0.55,1.0,rl.x)):1.;
+        float rise=smoothstep(-0.006,0.03,hh)*bot;
         float fade=exp(-pow(max(hh,0.)/H,2.))*lead;
         float ray=0.86+0.14*sin(TAU*(5.*x+0.3*sin(TAU*1.7*x+0.4*t))+1.5*sin(0.5*t+3.*x));
         float cross=exp(-d*d/(2.*wd*wd));
         vec3 nc=noteCol(p);
-        img+=nc*a*cross*(rise*fade*ray*1.35+head*1.1);
-        img+=nc*a*0.12*exp(-d*d/(2.*3.5*3.5*wd*wd))*smoothstep(-0.004,0.06,hh)*exp(-pow(max(hh,0.)/(H*1.5),2.))*lead;
+        img+=nc*a*cross*(rise*fade*ray*1.35+head*1.1*bot);
+        img+=nc*a*0.12*exp(-d*d/(2.*3.5*3.5*wd*wd))*smoothstep(-0.004,0.06,hh)*exp(-pow(max(hh,0.)/(H*1.5),2.))*lead*bot;
       }
       vec3 sky=mix(vec3(0.015,0.03,0.05),vec3(0.003,0.006,0.02),y);
       vec3 star=starField(vUv,t)*smoothstep(0.06,0.45,y)+moonLayer(vUv,t);
@@ -746,12 +757,13 @@ function drawPipes(t) {
     pa[i] = Math.max(pa[i], a); if (a > pbest[i]) { pbest[i] = a; pn[i] = p; }
   }
   octx.save(); octx.globalCompositeOperation = 'lighter';
-  const first = ranksOn.indexOf(true);
+  const rankFor = pp => { const r = pp < 0.34 ? 0 : pp < 0.67 ? 1 : 2; if (ranksOn[r]) return r;
+    for (let d = 1; d < 3; d++) { if (r - d >= 0 && ranksOn[r - d]) return r - d; if (r + d < 3 && ranksOn[r + d]) return r + d; } return 2; };
   for (let i = 0; i < 37; i++) {
     const a = Math.min(1, pa[i]); if (a < 0.03 || pn[i] < 0) continue;
     const c = COLS[pn[i]].map(v => v * 255);
     for (let r = 0; r < 3; r++) {
-      if (r !== first) continue;                                   // only the pipe that is actually sounding (the highest one on) lights up
+      if (r !== rankFor(i / 36)) continue;                         // only the pipe that voices this note lights up
       const q = pipeGeom(r, i, W, H), top = q.base - q.len, k = 1, rad = q.w * 0.95;
       const fl = 0.9 + 0.1 * Math.sin(t * 38 + i * 1.9);
       const g = octx.createRadialGradient(q.x, top, 0, q.x, top, rad);
