@@ -36,6 +36,7 @@
   <button data-mode="aurora" title="4">4 Aurora</button>
   <button data-mode="river" title="5">5 River</button>
   <button data-mode="lava" title="6">6 Lava lamp</button>
+  <span id="orgCtl"><label class="chk"><input type="checkbox" id="rk0" checked> back rank</label> <label class="chk"><input type="checkbox" id="rk1" checked> middle</label> <label class="chk"><input type="checkbox" id="rk2" checked> front</label> <label class="chk"><input type="checkbox" id="frm" checked> frame</label></span>
   <select id="inp" title="MIDI input"><option value="all">All MIDI inputs</option></select>
   <label class="chk"><input type="checkbox" id="snd"> browser organ sound</label>
   <button id="midiBtn" title="Use a MIDI keyboard / organ">Connect organ</button>
@@ -408,7 +409,11 @@ vec3 starField(vec2 uv,float t){
 vec2 noteAP(int p){ return texelFetch(uNotes,ivec2(p,0),0).rg; }
 vec3 noteCol(int p){ return texelFetch(uCols,ivec2(p,0),0).rgb; }
 float pitchPos(int p){ return clamp((float(p)-24.)/72.,0.,1.); }
-float pipeTop(float pp){ return 0.16+0.30*pow(1.-pp,1.3); }
+uniform int uRanks;                                          // bit0 back, bit1 middle, bit2 front rank switched on
+float snapPP(float pp){ return floor(pp*36.+0.5)/36.; }      // 37 pipe columns
+float pipeX(float pp){ return 0.09+0.82*pp; }
+float rankTop(int r,float pp){ float b=r==0?0.215:(r==1?0.180:0.145); float L=r==0?0.42:(r==1?0.30:0.20); return b+L*(0.5+0.5*pow(1.-pp,1.2)); }
+float pipeTop(float pp){ for(int r=0;r<3;r++){ if(((uRanks>>r)&1)==1) return rankTop(r,pp); } return rankTop(2,pp); }
 `;
 function compile(type, src) {
   const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -479,7 +484,8 @@ function uploadNotes() {
 }
 
 /* ===================================================================== shaders */
-const noteUnits = () => ({ uNotes: bindTex(6, noteTex), uCols: bindTex(7, colTex) });
+let ranksMask = 7;
+const noteUnits = () => ({ uNotes: bindTex(6, noteTex), uCols: bindTex(7, colTex), uRanks: I(ranksMask) });
 let P = {};
 function buildPrograms() {
   /* ---- fluid solver ---- */
@@ -491,7 +497,7 @@ function buildPrograms() {
         vec2 ap=noteAP(p); float a=ap.x+1.2*ap.y; if(a<0.02) continue;
         float pp=pitchPos(p); int pc=p-12*(p/12);
         vec2 pos, dir; float rad;
-        if(uMode==0){ pos=vec2(0.03+0.94*pp, pipeTop(pp)+0.012);
+        if(uMode==0){ float ppc=snapPP(pp); pos=vec2(pipeX(ppc), pipeTop(ppc)+0.012);
           dir=normalize(vec2(0.35*sin(uTime*2.3+float(p)*1.7),1.)); rad=1.2e-4; }
         else { float ang=float(pc)/12.*TAU-PI/2.; float r=0.42-0.34*pp;
           pos=vec2(0.5+r*cos(ang)/aspect, 0.5+r*sin(ang));
@@ -557,7 +563,7 @@ function buildPrograms() {
       for(int p=0;p<128;p++){
         vec2 ap=noteAP(p); float a=ap.x+0.5*ap.y; if(a<0.01) continue;
         float pp=pitchPos(p);
-        float px=0.03+0.94*pp, top=pipeTop(pp);
+        float ppc=snapPP(pp); float px=pipeX(ppc), top=pipeTop(ppc);
         float hh=y-top;
         float d=(xw-px)*aspect;
         float wd=0.016+0.020*clamp(hh,0.,1.);                         // curtain spreads gently as it rises
@@ -566,7 +572,7 @@ function buildPrograms() {
         float fade=exp(-pow(max(hh,0.)/H,2.));                           // soft, gaussian top edge – no hard line
         float ray=0.86+0.14*sin(TAU*(5.*xw+0.3*sin(TAU*1.7*x+0.4*t))+1.5*sin(0.5*t+3.*x));   // broad, gentle variation only
         img+=noteCol(p)*a*exp(-d*d/(2.*wd*wd))*rise*fade*ray*1.35;
-        img+=noteCol(p)*a*0.22*exp(-d*d/(2.*8.*wd*wd))*smoothstep(-0.03,0.06,hh)*exp(-pow(max(hh,0.)/(H*1.5),2.));
+        img+=noteCol(p)*a*0.22*exp(-d*d/(2.*8.*wd*wd))*smoothstep(-0.004,0.06,hh)*exp(-pow(max(hh,0.)/(H*1.5),2.));
       }
       vec3 sky=mix(vec3(0.015,0.03,0.05),vec3(0.003,0.006,0.02),y);
       vec3 star=starField(vUv,t)*smoothstep(0.06,0.45,y)+moonLayer(vUv,t);
@@ -642,104 +648,121 @@ function riverStep(dt, aspect, t) {
 }
 
 /* ===================================================================== organ pipes overlay (2D) */
+const RK = { tier: [0.215, 0.180, 0.145], len: [0.42, 0.30, 0.20], wf: [0.90, 0.66, 0.46], k: [0.74, 0.88, 1.0] };
+const TONE = [214, 218, 228];                                         // every pipe is the same polished-tin colour
+let layers = null, frameOn = true; const ranksOn = [true, true, true];
+function prng(seed) { let x = seed; return () => (x = (x * 16807) % 2147483647) / 2147483647; }
+function woodRect(g, rnd, x, y, w, h, vert) {
+  const D = [58, 34, 17], Lc = [150, 100, 56], c = (a, k = 1) => `rgb(${Math.min(255, a[0] * k) | 0},${Math.min(255, a[1] * k) | 0},${Math.min(255, a[2] * k) | 0})`;
+  let gr;
+  if (vert) { gr = g.createLinearGradient(x, 0, x + w, 0); gr.addColorStop(0, c(D)); gr.addColorStop(.25, c(Lc)); gr.addColorStop(.55, c(Lc, .82)); gr.addColorStop(1, c(D)); }
+  else { gr = g.createLinearGradient(0, y, 0, y + h); gr.addColorStop(0, c(Lc, 1.1)); gr.addColorStop(.12, c(Lc)); gr.addColorStop(.8, c(D, 1.2)); gr.addColorStop(1, c(D)); }
+  g.fillStyle = gr; g.fillRect(x, y, w, h); g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.lineWidth = 1;
+  for (let k = 0; k < Math.max(6, w * h / 700); k++) {
+    g.strokeStyle = `rgba(0,0,0,${.05 + rnd() * .12})`; g.beginPath();
+    if (vert) { const gx = x + rnd() * w; g.moveTo(gx, y); g.bezierCurveTo(gx + 3, y + h * .3, gx - 3, y + h * .6, gx + 1, y + h); }
+    else { const gy = y + rnd() * h; g.moveTo(x, gy); g.bezierCurveTo(x + w * .3, gy + 2, x + w * .6, gy - 2, x + w, gy + 1); }
+    g.stroke();
+  }
+  g.restore();
+}
+function pipeStatic(g, x, baseY, w, len, k) {
+  const topY = baseY - len, footH = Math.min(len * .2, w * 2.2), footTop = baseY - footH, mouthH = w * .95, mouthBot = footTop - w * .06, mouthTop = mouthBot - mouthH;
+  const x0 = x - w / 2, x1 = x + w / 2, rg = (m, a = 1) => `rgba(${Math.min(255, TONE[0] * m) | 0},${Math.min(255, TONE[1] * m) | 0},${Math.min(255, TONE[2] * m) | 0},${a})`;
+  const body = g.createLinearGradient(x0, 0, x1, 0);
+  [[0, .3], [.1, .75], [.26, 1.22], [.4, 1], [.62, .6], [.85, .34], [1, .2]].forEach(([p, m]) => body.addColorStop(p, rg(m * k)));
+  g.fillStyle = '#00000030'; g.fillRect(x1 - w * .1, topY + 4, w * .45, len);
+  g.fillStyle = body;
+  g.beginPath(); g.moveTo(x - w * .47, footTop); g.lineTo(x + w * .47, footTop); g.lineTo(x + w * .12, baseY); g.lineTo(x - w * .12, baseY); g.closePath(); g.fill();   // tapered foot
+  g.fillRect(x0, topY, w, footTop - topY + 1);
+  if (w > 9) { g.fillRect(x0 - w * .08, mouthTop + mouthH * .1, w * .08, mouthH * .8); g.fillRect(x1, mouthTop + mouthH * .1, w * .08, mouthH * .8); }   // ears
+  const mx = x - w * .4, mw = w * .8, lipH = Math.max(2, w * .09);
+  g.fillStyle = '#090604'; g.beginPath(); g.moveTo(mx, mouthBot); g.lineTo(mx, mouthTop + mw * .14);
+  g.quadraticCurveTo(x, mouthTop - mw * .12, mx + mw, mouthTop + mw * .14); g.lineTo(mx + mw, mouthBot); g.closePath(); g.fill();                         // cut-up mouth
+  g.fillStyle = rg(1.35 * k, .95); g.fillRect(mx - .5, mouthBot - lipH, mw + 1, lipH);                                                                       // lower lip
+  g.fillStyle = '#ffffffaa'; g.fillRect(mx + mw * .06, mouthBot - lipH - Math.max(1, w * .035), mw * .88, Math.max(1, w * .035));                         // the slit
+  g.strokeStyle = rg(1.4 * k, .9); g.lineWidth = Math.max(1.2, w * .07); g.beginPath(); g.moveTo(mx, mouthTop + mw * .14);
+  g.quadraticCurveTo(x, mouthTop - mw * .12, mx + mw, mouthTop + mw * .14); g.stroke();                                                                      // upper lip
+  g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(x - w * .25, topY + 2, Math.max(1, w * .07), mouthTop - topY - 2);
+  const rim = g.createLinearGradient(x0, 0, x1, 0); rim.addColorStop(0, rg(.5 * k)); rim.addColorStop(.3, rg(1.35 * k)); rim.addColorStop(1, rg(.45 * k));
+  const ry = Math.max(2, w * .17);
+  g.fillStyle = rim; g.beginPath(); g.ellipse(x, topY, w / 2, ry, 0, 0, 6.2832); g.fill();
+  g.fillStyle = '#0c0907'; g.beginPath(); g.ellipse(x, topY + .5, w * .42, ry * .76, 0, 0, 6.2832); g.fill();
+}
+function pipeGeom(r, i, W, H) {
+  const pp = i / 36, sp = 0.82 * W / 36;
+  return { x: (0.09 + 0.82 * pp) * W, w: sp * RK.wf[r] * (1 - 0.22 * pp), base: H * (1 - RK.tier[r]), len: H * RK.len[r] * (0.5 + 0.5 * Math.pow(1 - pp, 1.2)) };
+}
+function buildLayers() {
+  const W = ov.width, H = ov.height, u = H / 720, mk = (y0, y1, fn) => {
+    const c = document.createElement('canvas'); c.width = W; c.height = Math.max(1, Math.ceil(y1 - y0)); const g = c.getContext('2d'); g.translate(0, -y0); fn(g); return { c, y: y0 };
+  };
+  const rnd = prng(11); layers = { W, H, ledge: [], rank: [], base: null };
+  for (let r = 0; r < 3; r++) {
+    const ty = H * (1 - RK.tier[r]);
+    layers.ledge.push(mk(ty, ty + 26 * u + 2, g => woodRect(g, rnd, W * 0.035, ty, W * 0.93, 26 * u, false)));
+    layers.rank.push(mk(ty - H * RK.len[r] - 30, ty + 2, g => { for (let i = 0; i < 37; i++) { const q = pipeGeom(r, i, W, H); pipeStatic(g, q.x, q.base, q.w, q.len, RK.k[r]); } }));
+  }
+  const cabTop = H * (1 - 0.111), shaftTop = H * (1 - 0.345);
+  layers.base = mk(shaftTop - 60 * u, H, g => {
+    woodRect(g, rnd, W * 0.02, cabTop, W * 0.96, H - cabTop, false);
+    const pw = W * 0.96 / Math.floor(W * 0.96 / (118 * u));
+    for (let x = W * 0.02 + 14 * u; x < W * 0.98 - pw * .6; x += pw) {                        // linenfold panels
+      g.fillStyle = 'rgba(58,34,17,.8)'; g.fillRect(x, cabTop + 16 * u, pw - 20 * u, 50 * u);
+      g.fillStyle = 'rgba(150,100,56,.9)'; g.fillRect(x + 4 * u, cabTop + 20 * u, pw - 28 * u, 2); g.fillRect(x + 4 * u, cabTop + 20 * u, 2, 42 * u);
+      for (let k = 0; k < 5; k++) { g.strokeStyle = '#00000055'; g.lineWidth = 2; g.beginPath(); g.moveTo(x + 10 * u, cabTop + (28 + k * 7) * u); g.bezierCurveTo(x + 30 * u, cabTop + (24 + k * 7) * u, x + 60 * u, cabTop + (32 + k * 7) * u, x + pw - 30 * u, cabTop + (28 + k * 7) * u); g.stroke(); }
+    }
+    [W * 0.05, W * 0.95].forEach(x => {                                                        // chamfered posts with ball finials – all below the pipe tops
+      woodRect(g, rnd, x - 22 * u, shaftTop, 44 * u, cabTop + 10 * u - shaftTop, true);
+      woodRect(g, rnd, x - 30 * u, cabTop - 8 * u, 60 * u, 34 * u, true);
+      woodRect(g, rnd, x - 28 * u, shaftTop - 16 * u, 56 * u, 18 * u, true);
+      const by = shaftTop - 30 * u, gr = g.createRadialGradient(x - 5 * u, by - 5 * u, 1, x, by, 16 * u); gr.addColorStop(0, 'rgb(190,130,76)'); gr.addColorStop(1, 'rgb(58,34,17)');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, by, 16 * u, 0, 7); g.fill();
+    });
+  });
+}
 function drawPipes(t) {
   const W = ov.width, H = ov.height; octx.clearRect(0, 0, W, H);
   if (mode !== 'pipes' && mode !== 'pipesfluid') return;
-  const N = 73, pa = new Float32Array(N);
-  for (let p = 0; p < 128; p++) { const i = clamp(p, 24, 96) - 24; pa[i] = Math.max(pa[i], amp[p] + 0.4 * pulse[p]); }
-  const pw = 0.94 * W / N, baseY = H * (1 - 0.05);
-  const rgb = (c, k = 1, al = 1) => `rgba(${Math.min(255, c[0] * k) | 0},${Math.min(255, c[1] * k) | 0},${Math.min(255, c[2] * k) | 0},${al})`;
-
-  // ---- wooden wind-chest with moulding
-  let g = octx.createLinearGradient(0, baseY, 0, H);
-  g.addColorStop(0, '#6b4c2e'); g.addColorStop(0.12, '#4a331f'); g.addColorStop(1, '#150d07');
-  octx.fillStyle = g; octx.fillRect(0, baseY, W, H - baseY);
-  octx.fillStyle = '#c09a68'; octx.fillRect(0, baseY - 3, W, 3);                      // top moulding
-  octx.fillStyle = '#2a1b0f'; octx.fillRect(0, baseY, W, 2);
-  octx.fillStyle = '#00000055'; octx.fillRect(0, baseY + (H - baseY) * 0.42, W, 2);
-  octx.fillStyle = '#ffffff10'; octx.fillRect(0, baseY + (H - baseY) * 0.42 + 2, W, 1);
-  octx.globalCompositeOperation = 'lighter';                                           // coloured light spilling on the wood
-  for (let i = 0; i < N; i++) {
-    const a = Math.min(1, pa[i]); if (a < 0.03) continue;
-    const cx = (0.03 + 0.94 * i / 72) * W, c = COLS[i + 24].map(v => v * 255), r = pw * 3.2;
-    const rg = octx.createRadialGradient(cx, baseY, 0, cx, baseY, r);
-    rg.addColorStop(0, rgb(c, 1, 0.55 * a)); rg.addColorStop(1, rgb(c, 1, 0));
-    octx.fillStyle = rg; octx.fillRect(cx - r, baseY - 6, r * 2, r * 1.2);
+  if (!layers || layers.W !== W || layers.H !== H) buildLayers();
+  for (let r = 0; r < 3; r++) {
+    if (frameOn) octx.drawImage(layers.ledge[r].c, 0, layers.ledge[r].y);
+    if (ranksOn[r]) octx.drawImage(layers.rank[r].c, 0, layers.rank[r].y);
   }
-  octx.globalCompositeOperation = 'source-over';
-
-  // ---- pipes (drawn left→right; slightly narrower towards the treble, like real scaling)
-  for (let i = 0; i < N; i++) {
-    const pp = i / 72, cx = (0.03 + 0.94 * pp) * W, w = pw * (0.98 - 0.30 * pp);
-    const topY = H * (1 - (0.16 + 0.30 * Math.pow(1 - pp, 1.3))), len = baseY - topY;
-    const footH = Math.min(len * 0.2, w * 2.1), footTop = baseY - footH;
-    const mouthH = w * 0.8, mouthBot = footTop - w * 0.04, mouthTop = mouthBot - mouthH;
-    const c = COLS[i + 24].map(v => v * 255), a = Math.min(1, pa[i]);
-    const flick = 0.9 + 0.1 * Math.sin(t * 38 + i * 1.9);
-    const tint = 0.16 + 0.62 * a;                                                     // idle pipes keep a hint of their note colour
-    const metal = [0, 1, 2].map(k => [206, 210, 222][k] * (1 - tint) + c[k] * tint);
-    const x0 = cx - w / 2, x1 = cx + w / 2;
-
-    // soft shadow behind the pipe
-    octx.fillStyle = '#00000030'; octx.fillRect(x1 - w * 0.1, topY + 4, w * 0.45, len);
-
-    const body = octx.createLinearGradient(x0, 0, x1, 0);
-    [[0, 0.30], [0.10, 0.75], [0.26, 1.22], [0.40, 1.0], [0.62, 0.62], [0.85, 0.36], [1, 0.22]].forEach(([p, k]) => body.addColorStop(p, rgb(metal, k)));
-    if (a > 0.04) { octx.shadowColor = rgb(c, 1, Math.min(1, a) * 0.9); octx.shadowBlur = 24 * a; }
-
-    // foot (cone narrowing to the toe)
-    octx.fillStyle = body; octx.beginPath();
-    octx.moveTo(cx - w * 0.47, footTop); octx.lineTo(cx + w * 0.47, footTop);
-    octx.lineTo(cx + w * 0.14, baseY); octx.lineTo(cx - w * 0.14, baseY); octx.closePath(); octx.fill();
-    // body cylinder
-    octx.fillRect(x0, topY, w, footTop - topY + 1);
-    octx.shadowBlur = 0;
-
-    // ears beside the mouth on the wider pipes
-    if (w > 7) { octx.fillRect(x0 - w * 0.07, mouthTop + mouthH * 0.12, w * 0.07, mouthH * 0.8); octx.fillRect(x1, mouthTop + mouthH * 0.12, w * 0.07, mouthH * 0.8); }
-
-    // mouth: dark cut-up with the note's light glowing inside
-    const mx = cx - w * 0.38, mw = w * 0.76;
-    octx.fillStyle = '#0a0705'; octx.beginPath();
-    octx.moveTo(mx, mouthBot); octx.lineTo(mx, mouthTop + mw * 0.12);
-    octx.quadraticCurveTo(cx, mouthTop - mw * 0.1, mx + mw, mouthTop + mw * 0.12); octx.lineTo(mx + mw, mouthBot); octx.closePath(); octx.fill();
-    if (a > 0.03) {
-      const mg = octx.createRadialGradient(cx, mouthBot - mouthH * 0.3, 0, cx, mouthBot - mouthH * 0.3, w * 0.6);
-      mg.addColorStop(0, rgb(c, 1.15, 0.95 * a * flick)); mg.addColorStop(1, rgb(c, 1, 0));
-      octx.fillStyle = mg; octx.fillRect(mx, mouthTop, mw, mouthH);
-    }
-    octx.fillStyle = rgb(metal, 1.3, 0.9); octx.fillRect(mx - 0.5, mouthBot - 1.5, mw + 1, Math.max(1.5, w * 0.07));     // lower lip
-    octx.strokeStyle = rgb(metal, 1.4, 0.8); octx.lineWidth = Math.max(1, w * 0.06); octx.beginPath();
-    octx.moveTo(mx, mouthTop + mw * 0.12); octx.quadraticCurveTo(cx, mouthTop - mw * 0.1, mx + mw, mouthTop + mw * 0.12); octx.stroke();  // upper lip
-
-    // specular highlight streak
-    const sp = octx.createLinearGradient(0, topY, 0, footTop);
-    sp.addColorStop(0, '#ffffff66'); sp.addColorStop(0.7, '#ffffff22'); sp.addColorStop(1, '#ffffff00');
-    octx.fillStyle = sp; octx.fillRect(cx - w * 0.25, topY + 2, Math.max(1, w * 0.07), mouthTop - topY - 2);
-    // body seam / ring near the top
-    octx.fillStyle = '#00000030'; octx.fillRect(x0, topY + w * 0.55, w, Math.max(1, w * 0.05));
-    octx.fillStyle = '#ffffff30'; octx.fillRect(x0, topY + w * 0.55 + Math.max(1, w * 0.05), w, 1);
-
-    // open top: bright rim, dark bore, glowing with the note colour
-    const rim = octx.createLinearGradient(x0, 0, x1, 0);
-    rim.addColorStop(0, rgb(metal, 0.5)); rim.addColorStop(0.3, rgb(metal, 1.35)); rim.addColorStop(1, rgb(metal, 0.45));
-    const ry = Math.max(2, w * 0.17);
-    octx.fillStyle = rim; octx.beginPath(); octx.ellipse(cx, topY, w / 2, ry, 0, 0, 6.2832); octx.fill();
-    octx.fillStyle = '#0c0907'; octx.beginPath(); octx.ellipse(cx, topY + 0.5, w * 0.42, ry * 0.76, 0, 0, 6.2832); octx.fill();
-    if (a > 0.02) {
-      const bg = octx.createRadialGradient(cx, topY, 0, cx, topY, w * 0.5);
-      bg.addColorStop(0, rgb(c, 1.3, Math.min(1, a * 1.2) * flick)); bg.addColorStop(1, rgb(c, 1, 0.15 * a));
-      octx.fillStyle = bg; octx.beginPath(); octx.ellipse(cx, topY + 0.5, w * 0.42, ry * 0.76, 0, 0, 6.2832); octx.fill();
-    }
-    // dark ring where the foot enters the wood
-    octx.fillStyle = '#0006'; octx.beginPath(); octx.ellipse(cx, baseY, w * 0.2, Math.max(1.5, w * 0.06), 0, 0, 6.2832); octx.fill();
+  if (frameOn) octx.drawImage(layers.base.c, 0, layers.base.y);
+  // light leaves the OPEN TOPS of the pipes: glowing rims (brightest on the highest switched-on rank)
+  const pa = new Float32Array(37), pn = new Int16Array(37).fill(-1), pbest = new Float32Array(37);
+  for (let p = 0; p < 128; p++) {
+    const a = amp[p] + 0.4 * pulse[p]; if (a <= 0) continue;
+    const i = clamp(Math.round((clamp(p, 24, 96) - 24) / 2), 0, 36);
+    pa[i] = Math.max(pa[i], a); if (a > pbest[i]) { pbest[i] = a; pn[i] = p; }
   }
+  octx.save(); octx.globalCompositeOperation = 'lighter';
+  const first = ranksOn.indexOf(true);
+  for (let i = 0; i < 37; i++) {
+    const a = Math.min(1, pa[i]); if (a < 0.03 || pn[i] < 0) continue;
+    const c = COLS[pn[i]].map(v => v * 255);
+    for (let r = 0; r < 3; r++) {
+      if (!ranksOn[r]) continue;
+      const q = pipeGeom(r, i, W, H), top = q.base - q.len, k = r === first ? 1 : 0.5, rad = q.w * 0.95;
+      const fl = 0.9 + 0.1 * Math.sin(t * 38 + i * 1.9);
+      const g = octx.createRadialGradient(q.x, top, 0, q.x, top, rad);
+      g.addColorStop(0, `rgba(${Math.min(255, c[0] * 1.3) | 0},${Math.min(255, c[1] * 1.3) | 0},${Math.min(255, c[2] * 1.3) | 0},${Math.min(1, a * 1.1) * k * fl})`);
+      g.addColorStop(0.45, `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a * 0.45 * k})`);
+      g.addColorStop(1, `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},0)`);
+      octx.fillStyle = g; octx.fillRect(q.x - rad, top - rad, rad * 2, rad * 2);
+    }
+  }
+  octx.restore();
 }
+function updateOrgan() { ranksOn[0] = $('rk0').checked; ranksOn[1] = $('rk1').checked; ranksOn[2] = $('rk2').checked; frameOn = $('frm').checked; ranksMask = (ranksOn[0] ? 1 : 0) | (ranksOn[1] ? 2 : 0) | (ranksOn[2] ? 4 : 0); }
+['rk0', 'rk1', 'rk2', 'frm'].forEach(id => $(id).onchange = updateOrgan);
 
 /* ===================================================================== UI + main loop */
 function setStatus(s) { $('status').textContent = s; }
 function setMode(m) {
-  mode = m; document.querySelectorAll('#ui button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  mode = m; $('orgCtl').style.display = (m === 'pipes' || m === 'pipesfluid') ? '' : 'none';
+  document.querySelectorAll('#ui button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
   if (m === 'ring' || m === 'pipesfluid') { for (const f of [vel.read, vel.write, dye.read, dye.write, rv.read, rv.write]) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.fbo); gl.clear(gl.COLOR_BUFFER_BIT); } }
 }
 document.querySelectorAll('#ui button[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));

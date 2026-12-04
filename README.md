@@ -9,3 +9,6 @@ Each note name has a rainbow colour (the same in every octave); low octaves are 
 - **Upload / drop any .mid file**
 
 Everything runs locally in the browser. No build step: `index.html` is the whole app.
+
+In the organ scenes you can switch the back, middle and front ranks and the oak frame on or off.
+The Microphone button tries to work out the notes from what it hears.
