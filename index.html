@@ -9,6 +9,7 @@
   html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,sans-serif;color:#dfe6ff}
   canvas{position:fixed;left:0;top:0;width:100vw;height:100vh;display:block}
   #ov{pointer-events:none}
+  #gl{mix-blend-mode:screen}                                  /* the light is added on top of the organ, so jets pass in front of the pipes */
   #ui{position:fixed;left:0;right:0;top:0;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;
       background:linear-gradient(#000c,#0000);transition:opacity .6s;font-size:13px;z-index:5}
   body.idle #ui{opacity:0} body.idle{cursor:none}
@@ -27,7 +28,7 @@
 </style>
 </head>
 <body>
-<canvas id="gl"></canvas><canvas id="ov"></canvas>
+<canvas id="ov"></canvas><canvas id="gl"></canvas>
 
 <div id="ui">
   <button data-mode="pipes" class="on" title="1">1 Organ aurora</button>
@@ -413,6 +414,7 @@ vec3 starField(vec2 uv,float t){
 vec2 noteAP(int p){ return texelFetch(uNotes,ivec2(p,0),0).rg; }
 vec3 noteCol(int p){ return texelFetch(uCols,ivec2(p,0),0).rgb; }
 float pitchPos(int p){ return clamp((float(p)-24.)/72.,0.,1.); }
+uniform sampler2D uMask;
 uniform int uRanks;                                          // bit0 back, bit1 middle, bit2 front rank switched on
 float snapPP(float pp){ return floor(pp*36.+0.5)/36.; }      // 37 pipe columns
 float pipeX(float pp){ return 0.09+0.82*pp; }
@@ -474,7 +476,7 @@ function draw(P, target, uni, texel) {
 
 /* note + colour textures (128 x 1) */
 const noteData = new Float32Array(128 * 2 * 4), colData = new Float32Array(128 * 4);
-let noteTex = null, colTex = null;
+let noteTex = null, colTex = null, maskTex = null;
 if (gl) {
   for (let p = 0; p < 128; p++) { colData[p * 4] = COLS[p][0]; colData[p * 4 + 1] = COLS[p][1]; colData[p * 4 + 2] = COLS[p][2]; colData[p * 4 + 3] = 1; }
   const mk = (data, h) => {
@@ -484,6 +486,10 @@ if (gl) {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 128, h, 0, gl.RGBA, gl.FLOAT, data); return t;
   };
   noteTex = mk(noteData, 2); colTex = mk(colData, 1);
+  maskTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, maskTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
 }
 function uploadNotes() {
   for (let p = 0; p < 128; p++) { noteData[p * 4] = amp[p]; noteData[p * 4 + 1] = pulse[p]; noteData[p * 4 + 2] = onAge[p]; noteData[(128 + p) * 4] = relAge[p]; noteData[(128 + p) * 4 + 1] = lvl[p]; }
@@ -493,7 +499,7 @@ function uploadNotes() {
 
 /* ===================================================================== shaders */
 let ranksMask = 7;
-const noteUnits = () => ({ uNotes: bindTex(6, noteTex), uCols: bindTex(7, colTex), uRanks: I(ranksMask) });
+const noteUnits = () => ({ uNotes: bindTex(6, noteTex), uCols: bindTex(7, colTex), uRanks: I(ranksMask), uMask: bindTex(8, maskTex) });
 let P = {};
 function buildPrograms() {
   /* ---- fluid solver ---- */
@@ -578,7 +584,7 @@ function buildPrograms() {
         float ppc=snapPP(pp); float px=pipeX(ppc), top=pipeTop(ppc);
         float hh=y-top;
         float d=(x+disp*smoothstep(0.,0.30,hh)-px)*aspect;
-        float wd=0.0085+0.030*clamp(hh,0.,1.);                         // narrow at the pipe, spreading as it rises
+        float wd=0.009+0.072*smoothstep(0.,0.5,hh);                    // narrow at the pipe, much wider in the middle and top so neighbours blend
         float H=(0.16+0.46*a)*wob;
         float reach=H*1.5*(1.-exp(-age*9.));                           // the colour shoots up from the rim in about a quarter of a second
         float lead=1.-smoothstep(reach*0.85,reach+0.03,hh);
@@ -595,7 +601,8 @@ function buildPrograms() {
       }
       vec3 sky=mix(vec3(0.015,0.03,0.05),vec3(0.003,0.006,0.02),y);
       vec3 star=starField(vUv,t)*smoothstep(0.06,0.45,y)+moonLayer(vUv,t);
-      img=sky+img+star*(1.-clamp(dot(img,vec3(1.)),0.,1.));
+      float open=1.-texture(uMask,vUv).a;                            // the organ itself hides the sky; the light is screened over it
+      img=img+(sky+star*(1.-clamp(dot(img,vec3(1.)),0.,1.)))*open;
       o=vec4(dither(1.-exp(-img*1.3)),1.); }`);
   P.aurora = program(`void main(){
       float x=vUv.x, y=1.-vUv.y, t=uTime; vec3 col=vec3(0.); float inten=0.;
@@ -669,7 +676,7 @@ function riverStep(dt, aspect, t) {
 /* ===================================================================== organ pipes overlay (2D) */
 const RK = { tier: [0.215, 0.180, 0.145], len: [0.42, 0.30, 0.20], wf: [0.90, 0.66, 0.46], k: [0.74, 0.88, 1.0] };
 const TONE = [214, 218, 228];                                         // every pipe is the same polished-tin colour
-let layers = null, frameOn = true; const ranksOn = [true, true, true];
+let maskKey = '', maskCv = null; let layers = null, frameOn = true; const ranksOn = [true, true, true];
 function prng(seed) { let x = seed; return () => (x = (x * 16807) % 2147483647) / 2147483647; }
 function woodRect(g, rnd, x, y, w, h, vert) {
   const D = [58, 34, 17], Lc = [150, 100, 56], c = (a, k = 1) => `rgb(${Math.min(255, a[0] * k) | 0},${Math.min(255, a[1] * k) | 0},${Math.min(255, a[2] * k) | 0})`;
@@ -744,6 +751,14 @@ function drawPipes(t) {
   const W = ov.width, H = ov.height; octx.clearRect(0, 0, W, H);
   if (mode !== 'pipes' && mode !== 'pipesfluid') return;
   if (!layers || layers.W !== W || layers.H !== H) buildLayers();
+  const mkey = W + 'x' + H + frameOn + ranksOn.join() + mode;
+  if (mkey !== maskKey && gl) {                                      // silhouette of the organ, so the sky/stars are hidden behind it
+    maskKey = mkey; const mc = maskCv || (maskCv = document.createElement('canvas')); mc.width = W; mc.height = H; const mg = mc.getContext('2d');
+    for (let r = 0; r < 3; r++) { if (frameOn) mg.drawImage(layers.ledge[r].c, 0, layers.ledge[r].y); if (ranksOn[r]) mg.drawImage(layers.rank[r].c, 0, layers.rank[r].y); }
+    if (frameOn) mg.drawImage(layers.base.c, 0, layers.base.y);
+    gl.bindTexture(gl.TEXTURE_2D, maskTex); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mc); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  }
   for (let r = 0; r < 3; r++) {
     if (frameOn) octx.drawImage(layers.ledge[r].c, 0, layers.ledge[r].y);
     if (ranksOn[r]) octx.drawImage(layers.rank[r].c, 0, layers.rank[r].y);
