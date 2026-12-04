@@ -89,13 +89,14 @@ const COLS = Array.from({ length: 128 }, (_, p) => noteRGB(p));
 
 /* ===================================================================== note engine */
 const held = new Float32Array(128), sus = new Uint8Array(128), amp = new Float32Array(128), pulse = new Float32Array(128);
+const minT = new Float32Array(128), vt = new Float32Array(128);   // brief visual hold so very short notes still show
 const relAge = new Float32Array(128).fill(-1), lvl = new Float32Array(128);   // time since release, brightness frozen at release
 const onAge = new Float32Array(128).fill(9);               // seconds since each note was last struck
 let pedal = false, lastNoteTime = 0;
 function noteOn(p, vel) {
   if (p < 0 || p > 127) return;
   const v = 0.55 + 0.45 * clamp(vel / 127, 0, 1);       // organs often send fixed velocity, so keep it lively
-  held[p] = v; sus[p] = 0; pulse[p] = Math.max(pulse[p], v); onAge[p] = 0;
+  held[p] = v; sus[p] = 0; pulse[p] = Math.max(pulse[p], v); onAge[p] = 0; minT[p] = 0.3; vt[p] = v;
   lastNoteTime = performance.now(); voiceOn(p, v);
 }
 function noteOff(p) {
@@ -109,10 +110,12 @@ function allOff() { for (let p = 0; p < 128; p++) { held[p] = 0; sus[p] = 0; voi
 function updateNotes(dt) {
   const ua = 1 - Math.exp(-dt / 0.06), ud = 1 - Math.exp(-dt / 0.42), pd = Math.exp(-dt / 0.3);
   for (let p = 0; p < 128; p++) {
-    amp[p] += (held[p] - amp[p]) * (held[p] > amp[p] ? ua : ud);
+    minT[p] = Math.max(0, minT[p] - dt);
+    const tgt = held[p] > 0 ? held[p] : (minT[p] > 0 ? vt[p] : 0), on = tgt > 0;
+    amp[p] += (tgt - amp[p]) * (tgt > amp[p] ? ua : ud);
     if (amp[p] < 1e-4) amp[p] = 0;
     pulse[p] *= pd; onAge[p] = Math.min(9, onAge[p] + dt);
-    if (held[p] > 0) { relAge[p] = -1; lvl[p] = amp[p]; }
+    if (on) { relAge[p] = -1; lvl[p] = amp[p]; }
     else if (lvl[p] > 0) { relAge[p] = relAge[p] < 0 ? 0 : relAge[p] + dt; if (relAge[p] > 1.5) { lvl[p] = 0; relAge[p] = -1; } }
   }
 }
@@ -512,7 +515,7 @@ function buildPrograms() {
         float pp=pitchPos(p); int pc=p-12*(p/12);
         vec2 pos, dir; float rad;
         if(uMode==0){ float ppc=snapPP(pp); pos=vec2(pipeX(ppc), pipeTop(ppc)+0.012);
-          dir=normalize(vec2(0.35*sin(uTime*2.3+float(p)*1.7),1.)); rad=1.2e-4; }
+          dir=normalize(vec2(0.9*sin(uTime*1.7+float(p)*1.7)+0.5*sin(uTime*3.1+float(p)*0.6),1.)); rad=4.5e-4; }
         else { float ang=float(pc)/12.*TAU-PI/2.; float r=0.42-0.34*pp;
           pos=vec2(0.5+r*cos(ang)/aspect, 0.5+r*sin(ang));
           vec2 inw=vec2(-cos(ang),-sin(ang)); vec2 perp=vec2(inw.y*-1.,inw.x);
@@ -584,19 +587,19 @@ function buildPrograms() {
         float ppc=snapPP(pp); float px=pipeX(ppc), top=pipeTop(ppc);
         float hh=y-top;
         float d=(x+disp*smoothstep(0.,0.30,hh)-px)*aspect;
-        float wd=0.009+0.055*smoothstep(0.,0.5,hh);                    // narrow at the pipe, much wider in the middle and top so neighbours blend
+        float wd=(0.009+0.055*smoothstep(0.,0.5,hh))*(0.4+0.9*pow(clamp(a,0.,1.),1.5));  // loud notes make wider jets                    // narrow at the pipe, much wider in the middle and top so neighbours blend
         float H=(0.95+0.6*a)*wob;                                       // tall enough that the top of every jet is off-screen
-        float reach=H*1.5*(1.-exp(-age*6.5));                           // the colour shoots up from the rim in about a quarter of a second
+        float reach=1.5*(1.-exp(-age*2.4));                           // the colour shoots up from the rim in about a quarter of a second
         float lead=1.-smoothstep(reach*0.85,reach+0.03,hh);
-        float head=exp(-pow((hh-reach)/0.04,2.))*exp(-age*2.2);         // bright tip racing upward
-        float cut=gone?H*1.5*(1.-exp(-rl.x*6.)):0.;                    // the bottom edge races up and away from the rim
-        float bot=gone?smoothstep(cut*0.9,cut+0.04,hh)*(1.-smoothstep(0.55,1.0,rl.x)):1.;
+        float head=exp(-pow((hh-reach)/0.04,2.))*exp(-age*1.6);         // bright tip racing upward
+        float cut=gone?1.5*(1.-exp(-rl.x*2.4)):0.;                    // the bottom edge races up and away from the rim
+        float bot=gone?smoothstep(cut*0.9,cut+0.04,hh)*(1.-smoothstep(0.9,1.45,rl.x)):1.;
         float rise=smoothstep(-0.006,0.03,hh)*bot;
         float fade=exp(-pow(max(hh,0.)/H,2.))*lead;
         float ray=0.86+0.14*sin(TAU*(5.*x+0.3*sin(TAU*1.7*x+0.4*t))+1.5*sin(0.5*t+3.*x));
         float cross=exp(-d*d/(2.*wd*wd));
         vec3 nc=noteCol(p);
-        img+=nc*a*cross*(rise*fade*ray*1.35+head*1.1*bot);
+        img+=nc*a*cross*(rise*fade*ray*1.1+head*0.6*bot);
         img+=nc*a*0.12*exp(-d*d/(2.*3.5*3.5*wd*wd))*smoothstep(-0.004,0.06,hh)*exp(-pow(max(hh,0.)/(H*1.5),2.))*lead*bot;
       }
       vec3 sky=mix(vec3(0.015,0.03,0.05),vec3(0.003,0.006,0.02),y);
@@ -655,17 +658,17 @@ function initTargets() {
 function fluidStep(dt, aspect, t, m) {
   const pipes = m === 'pipesfluid';
   const common = { aspect, uTime: t, ...noteUnits() };
-  draw(P.emit, vel.write, { ...common, uTarget: bindTex(0, vel.read.tex), uKind: I(0), uMode: I(pipes ? 0 : 1), uDt: dt, uForce: pipes ? 760 : 320, uDye: 0 }); vel.swap();
-  draw(P.emit, dye.write, { ...common, uTarget: bindTex(0, dye.read.tex), uKind: I(1), uMode: I(pipes ? 0 : 1), uDt: dt, uForce: 0, uDye: pipes ? 3.6 : 3.4 }); dye.swap();
+  draw(P.emit, vel.write, { ...common, uTarget: bindTex(0, vel.read.tex), uKind: I(0), uMode: I(pipes ? 0 : 1), uDt: dt, uForce: pipes ? 1300 : 320, uDye: 0 }); vel.swap();
+  draw(P.emit, dye.write, { ...common, uTarget: bindTex(0, dye.read.tex), uKind: I(1), uMode: I(pipes ? 0 : 1), uDt: dt, uForce: 0, uDye: pipes ? 6.5 : 3.4 }); dye.swap();
   draw(P.curl, curl, { uVel: bindTex(0, vel.read.tex) });
-  draw(P.vort, vel.write, { uVel: bindTex(0, vel.read.tex), uCurl: bindTex(1, curl.tex), uStr: 22, uDt: dt }); vel.swap();
+  draw(P.vort, vel.write, { uVel: bindTex(0, vel.read.tex), uCurl: bindTex(1, curl.tex), uStr: pipes ? 48 : 22, uDt: dt }); vel.swap();
   draw(P.div, div, { uVel: bindTex(0, vel.read.tex) });
   draw(P.clear, prs.write, { uT: bindTex(0, prs.read.tex), uV: 0.8 }); prs.swap();
   for (let i = 0; i < 20; i++) { draw(P.press, prs.write, { uP: bindTex(0, prs.read.tex), uDiv: bindTex(1, div.tex) }); prs.swap(); }
   draw(P.grad, vel.write, { uP: bindTex(0, prs.read.tex), uVel: bindTex(1, vel.read.tex) }); vel.swap();
   const vt = [vel.tx, vel.ty];
-  draw(P.adv, vel.write, { uVel: bindTex(0, vel.read.tex), uSrc: bindTex(1, vel.read.tex), uVTexel: vt, uDt: dt, uDiss: pipes ? 0.45 : 0.5 }); vel.swap();
-  draw(P.adv, dye.write, { uVel: bindTex(0, vel.read.tex), uSrc: bindTex(1, dye.read.tex), uVTexel: vt, uDt: dt, uDiss: pipes ? 0.75 : 0.6 }); dye.swap();
+  draw(P.adv, vel.write, { uVel: bindTex(0, vel.read.tex), uSrc: bindTex(1, vel.read.tex), uVTexel: vt, uDt: dt, uDiss: pipes ? 0.18 : 0.5 }); vel.swap();
+  draw(P.adv, dye.write, { uVel: bindTex(0, vel.read.tex), uSrc: bindTex(1, dye.read.tex), uVTexel: vt, uDt: dt, uDiss: pipes ? 0.40 : 0.6 }); dye.swap();
   draw(P.fdisp, null, { uDye: bindTex(0, dye.read.tex), uMode: I(pipes ? 0 : 1), uTime: t, aspect });
 }
 function riverStep(dt, aspect, t) {
