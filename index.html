@@ -37,7 +37,7 @@
   <button data-mode="aurora" title="4">4 Aurora</button>
   <button data-mode="river" title="5">5 River</button>
   <button data-mode="lava" title="6">6 Lava lamp</button>
-  <span id="orgCtl"><label class="chk"><input type="checkbox" id="rk0" checked> back rank</label> <label class="chk"><input type="checkbox" id="rk1" checked> middle</label> <label class="chk"><input type="checkbox" id="rk2" checked> front</label> <label class="chk"><input type="checkbox" id="frm" checked> frame</label></span>
+  <span id="orgCtl"><select id="rkMode" title="Pipe layout"><option value="3">3 ranks of N pipes</option><option value="1">1 rank of 3N pipes</option></select> <label class="chk"><input type="checkbox" id="frm" checked> frame</label></span>
   <select id="inp" title="MIDI input"><option value="all">All MIDI inputs</option></select>
   <label class="chk"><input type="checkbox" id="snd"> browser organ sound</label>
   <button id="midiBtn" title="Use a MIDI keyboard / organ">Connect organ</button>
@@ -418,15 +418,13 @@ vec2 noteAP(int p){ return texelFetch(uNotes,ivec2(p,0),0).rg; }
 vec3 noteCol(int p){ return texelFetch(uCols,ivec2(p,0),0).rgb; }
 float pitchPos(int p){ return clamp((float(p)-24.)/72.,0.,1.); }
 uniform sampler2D uMask;
-uniform int uRanks;                                          // bit0 back, bit1 middle, bit2 front rank switched on
-float snapPP(float pp){ return floor(pp*36.+0.5)/36.; }      // 37 pipe columns
+uniform int uRanks;                                          // 1 = a single rank of 111 pipes, 0 = three ranks of 37
+float snapPP(float pp){ return uRanks==1 ? floor(pp*110.+0.5)/110. : floor(pp*36.+0.5)/36.; }   // 111 or 37 pipe columns
 float pipeX(float pp){ return 0.09+0.82*pp; }
 float rankTop(int r,float pp){ float b=r==0?0.215:(r==1?0.180:0.145); float L=r==0?0.42:(r==1?0.30:0.20); return b+L*(0.5+0.5*pow(1.-pp,1.2)); }
-int rankFor(float pp){ int r=pp<0.34?0:(pp<0.67?1:2);          // the pipe that voices a note depends on its register
-  if(((uRanks>>r)&1)==1) return r;
-  for(int d=1;d<3;d++){ int a=r-d; if(a>=0 && ((uRanks>>a)&1)==1) return a; int b=r+d; if(b<3 && ((uRanks>>b)&1)==1) return b; }
-  return 2; }
-float pipeTop(float pp){ return rankTop(rankFor(pp),pp); }
+float pipeTop(float pp){
+  if(uRanks==1) return 0.18+0.40*(0.5+0.5*pow(1.-pp,1.2));      // one long rank
+  return rankTop(pp<0.34?0:(pp<0.67?1:2),pp); }                  // three ranks: low notes from the big back pipes, high from the small front ones
 `;
 function compile(type, src) {
   const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -501,7 +499,7 @@ function uploadNotes() {
 }
 
 /* ===================================================================== shaders */
-let ranksMask = 7;
+let ranksMask = 0;
 const noteUnits = () => ({ uNotes: bindTex(6, noteTex), uCols: bindTex(7, colTex), uRanks: I(ranksMask), uMask: bindTex(8, maskTex) });
 let P = {};
 function buildPrograms() {
@@ -582,7 +580,7 @@ function buildPrograms() {
         vec3 nt=texelFetch(uNotes,ivec2(p,0),0).rgb; vec2 rl=texelFetch(uNotes,ivec2(p,1),0).rg;
         bool gone=rl.x>=0.;                                            // key released: the curtain keeps its brightness while its bottom lifts away
         float a=gone?rl.y:nt.r+0.5*nt.g; if(a<0.01) continue;
-        float age=nt.b;
+        float age=nt.b; a*=0.6+0.4*exp(-age*0.8);                       // held notes settle, new ones flare
         float pp=pitchPos(p);
         float ppc=snapPP(pp); float px=pipeX(ppc), top=pipeTop(ppc);
         float hh=y-top;
@@ -605,8 +603,9 @@ function buildPrograms() {
       vec3 sky=mix(vec3(0.015,0.03,0.05),vec3(0.003,0.006,0.02),y);
       vec3 star=starField(vUv,t)*smoothstep(0.06,0.45,y)+moonLayer(vUv,t);
       float open=1.-texture(uMask,vUv).a;                            // the organ itself hides the sky; the light is screened over it
-      img=img+(sky+star*(1.-clamp(dot(img,vec3(1.)),0.,1.)))*open;
-      o=vec4(dither(1.-exp(-img*1.3)),1.); }`);
+      float lm=max(max(img.r,img.g),img.b)+1e-4; img=img/lm*(1.-exp(-lm*1.3));      // compress brightness but keep the hue (no white-out in big chords)
+      img+=(sky+star*(1.-clamp(dot(img,vec3(1.)),0.,1.)))*open;
+      o=vec4(dither(img),1.); }`);
   P.aurora = program(`void main(){
       float x=vUv.x, y=1.-vUv.y, t=uTime; vec3 col=vec3(0.); float inten=0.;
       for(int p=0;p<128;p++){ vec2 ap=noteAP(p); float a=ap.x+0.6*ap.y; if(a<0.01) continue;
@@ -679,7 +678,7 @@ function riverStep(dt, aspect, t) {
 /* ===================================================================== organ pipes overlay (2D) */
 const RK = { tier: [0.215, 0.180, 0.145], len: [0.42, 0.30, 0.20], wf: [0.90, 0.66, 0.46], k: [0.74, 0.88, 1.0] };
 const TONE = [214, 218, 228];                                         // every pipe is the same polished-tin colour
-let maskKey = '', maskCv = null; let layers = null, frameOn = true; const ranksOn = [true, true, true];
+let maskKey = '', maskCv = null; let layers = null, frameOn = true, single = false;
 function prng(seed) { let x = seed; return () => (x = (x * 16807) % 2147483647) / 2147483647; }
 function woodRect(g, rnd, x, y, w, h, vert) {
   const D = [58, 34, 17], Lc = [150, 100, 56], c = (a, k = 1) => `rgb(${Math.min(255, a[0] * k) | 0},${Math.min(255, a[1] * k) | 0},${Math.min(255, a[2] * k) | 0})`;
@@ -719,6 +718,8 @@ function pipeStatic(g, x, baseY, w, len, k) {
   g.fillStyle = '#0c0907'; g.beginPath(); g.ellipse(x, topY + .5, w * .42, ry * .76, 0, 0, 6.2832); g.fill();
 }
 function pipeGeom(r, i, W, H) {
+  if (r === 3) { const pp = i / 110, sp = 0.82 * W / 110;         // single rank of 111 pipes
+    return { x: (0.09 + 0.82 * pp) * W, w: sp * 0.8 * (1 - 0.22 * pp), base: H * (1 - 0.18), len: H * 0.40 * (0.5 + 0.5 * Math.pow(1 - pp, 1.2)) }; }
   const pp = i / 36, sp = 0.82 * W / 36;
   return { x: (0.09 + 0.82 * pp) * W, w: sp * RK.wf[r] * (1 - 0.22 * pp), base: H * (1 - RK.tier[r]), len: H * RK.len[r] * (0.5 + 0.5 * Math.pow(1 - pp, 1.2)) };
 }
@@ -732,6 +733,9 @@ function buildLayers() {
     layers.ledge.push(mk(ty, ty + 26 * u + 2, g => woodRect(g, rnd, W * 0.035, ty, W * 0.93, 26 * u, false)));
     layers.rank.push(mk(ty - H * RK.len[r] - 30, ty + 2, g => { for (let i = 0; i < 37; i++) { const q = pipeGeom(r, i, W, H); pipeStatic(g, q.x, q.base, q.w, q.len, RK.k[r]); } }));
   }
+  { const ty = H * (1 - 0.18);
+    layers.ledge.push(mk(ty, ty + 26 * u + 2, g => woodRect(g, rnd, W * 0.035, ty, W * 0.93, 26 * u, false)));
+    layers.rank.push(mk(ty - H * 0.40 - 30, ty + 2, g => { for (let i = 0; i < 111; i++) { const q = pipeGeom(3, i, W, H); pipeStatic(g, q.x, q.base, q.w, q.len, 0.88); } })); }
   const cabTop = H * (1 - 0.111), shaftTop = H * (1 - 0.345);
   layers.base = mk(shaftTop - 60 * u, H, g => {
     woodRect(g, rnd, W * 0.02, cabTop, W * 0.96, H - cabTop, false);
@@ -754,34 +758,33 @@ function drawPipes(t) {
   const W = ov.width, H = ov.height; octx.clearRect(0, 0, W, H);
   if (mode !== 'pipes' && mode !== 'pipesfluid') return;
   if (!layers || layers.W !== W || layers.H !== H) buildLayers();
-  const mkey = W + 'x' + H + frameOn + ranksOn.join() + mode;
+  const mkey = W + 'x' + H + frameOn + single + mode, RS = single ? [3] : [0, 1, 2];
   if (mkey !== maskKey && gl) {                                      // silhouette of the organ, so the sky/stars are hidden behind it
     maskKey = mkey; const mc = maskCv || (maskCv = document.createElement('canvas')); mc.width = W; mc.height = H; const mg = mc.getContext('2d');
-    for (let r = 0; r < 3; r++) { if (frameOn) mg.drawImage(layers.ledge[r].c, 0, layers.ledge[r].y); if (ranksOn[r]) mg.drawImage(layers.rank[r].c, 0, layers.rank[r].y); }
+    for (const r of RS) { if (frameOn) mg.drawImage(layers.ledge[r].c, 0, layers.ledge[r].y); mg.drawImage(layers.rank[r].c, 0, layers.rank[r].y); }
     if (frameOn) mg.drawImage(layers.base.c, 0, layers.base.y);
     gl.bindTexture(gl.TEXTURE_2D, maskTex); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mc); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   }
-  for (let r = 0; r < 3; r++) {
+  for (const r of RS) {
     if (frameOn) octx.drawImage(layers.ledge[r].c, 0, layers.ledge[r].y);
-    if (ranksOn[r]) octx.drawImage(layers.rank[r].c, 0, layers.rank[r].y);
+    octx.drawImage(layers.rank[r].c, 0, layers.rank[r].y);
   }
   if (frameOn) octx.drawImage(layers.base.c, 0, layers.base.y);
   // light leaves the OPEN TOPS of the pipes: glowing rims (brightest on the highest switched-on rank)
-  const pa = new Float32Array(37), pn = new Int16Array(37).fill(-1), pbest = new Float32Array(37);
+  const NC = single ? 111 : 37, pa = new Float32Array(NC), pn = new Int16Array(NC).fill(-1), pbest = new Float32Array(NC);
   for (let p = 0; p < 128; p++) {
     const a = amp[p] + 0.4 * pulse[p]; if (a <= 0) continue;
-    const i = clamp(Math.round((clamp(p, 24, 96) - 24) / 2), 0, 36);
+    const i = clamp(Math.round((clamp(p, 24, 96) - 24) / 72 * (NC - 1)), 0, NC - 1);
     pa[i] = Math.max(pa[i], a); if (a > pbest[i]) { pbest[i] = a; pn[i] = p; }
   }
   octx.save(); octx.globalCompositeOperation = 'lighter';
-  const rankFor = pp => { const r = pp < 0.34 ? 0 : pp < 0.67 ? 1 : 2; if (ranksOn[r]) return r;
-    for (let d = 1; d < 3; d++) { if (r - d >= 0 && ranksOn[r - d]) return r - d; if (r + d < 3 && ranksOn[r + d]) return r + d; } return 2; };
-  for (let i = 0; i < 37; i++) {
+  const rankFor = pp => single ? 3 : (pp < 0.34 ? 0 : pp < 0.67 ? 1 : 2);
+  for (let i = 0; i < NC; i++) {
     const a = Math.min(1, pa[i]); if (a < 0.03 || pn[i] < 0) continue;
     const c = COLS[pn[i]].map(v => v * 255);
-    for (let r = 0; r < 3; r++) {
-      if (r !== rankFor(i / 36)) continue;                         // only the pipe that voices this note lights up
+    for (const r of RS) {
+      if (r !== rankFor(i / (NC - 1))) continue;                         // only the pipe that voices this note lights up
       const q = pipeGeom(r, i, W, H), top = q.base - q.len, k = 1, rad = q.w * 0.95;
       const fl = 0.9 + 0.1 * Math.sin(t * 38 + i * 1.9);
       const g = octx.createRadialGradient(q.x, top, 0, q.x, top, rad);
@@ -793,8 +796,8 @@ function drawPipes(t) {
   }
   octx.restore();
 }
-function updateOrgan() { ranksOn[0] = $('rk0').checked; ranksOn[1] = $('rk1').checked; ranksOn[2] = $('rk2').checked; frameOn = $('frm').checked; ranksMask = (ranksOn[0] ? 1 : 0) | (ranksOn[1] ? 2 : 0) | (ranksOn[2] ? 4 : 0); }
-['rk0', 'rk1', 'rk2', 'frm'].forEach(id => $(id).onchange = updateOrgan);
+function updateOrgan() { single = $('rkMode').value === '1'; ranksMask = single ? 1 : 0; frameOn = $('frm').checked; }
+['rkMode', 'frm'].forEach(id => $(id).onchange = updateOrgan);
 
 /* ===================================================================== UI + main loop */
 function setStatus(s) { $('status').textContent = s; }
@@ -842,7 +845,7 @@ $('goSample').onclick = playSample;
 $('goUpload').onclick = () => fileEl.click();
 $('goMic').onclick = micToggle;
 // test hooks
-window.__organ = { noteOn, noteOff, allOff, setMode, MODES, sample: () => playSample() };
+window.__organ = { noteOn, noteOff, allOff, setMode, MODES, sample: () => playSample(), song: () => song, seek: t => seekTo(t) };
 })();
 </script>
 </body>
