@@ -584,9 +584,9 @@ function buildPrograms() {
         float ppc=snapPP(pp); float px=pipeX(ppc), top=pipeTop(ppc);
         float hh=y-top;
         float d=(x+disp*smoothstep(0.,0.30,hh)-px)*aspect;
-        float wd=0.009+0.072*smoothstep(0.,0.5,hh);                    // narrow at the pipe, much wider in the middle and top so neighbours blend
-        float H=(0.16+0.46*a)*wob;
-        float reach=H*1.5*(1.-exp(-age*9.));                           // the colour shoots up from the rim in about a quarter of a second
+        float wd=0.009+0.055*smoothstep(0.,0.5,hh);                    // narrow at the pipe, much wider in the middle and top so neighbours blend
+        float H=(0.95+0.6*a)*wob;                                       // tall enough that the top of every jet is off-screen
+        float reach=H*1.5*(1.-exp(-age*6.5));                           // the colour shoots up from the rim in about a quarter of a second
         float lead=1.-smoothstep(reach*0.85,reach+0.03,hh);
         float head=exp(-pow((hh-reach)/0.04,2.))*exp(-age*2.2);         // bright tip racing upward
         float cut=gone?H*1.5*(1.-exp(-rl.x*6.)):0.;                    // the bottom edge races up and away from the rim
